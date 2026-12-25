@@ -6,6 +6,7 @@
   import { tick } from "svelte";
 
   import type { TextLibraryView } from "$desktop/api/types";
+  import { tileWords } from "$desktop/titles/tileWords";
 
   import Icon from "./Icon.svelte";
   import TextTile from "./TextTile.svelte";
@@ -13,7 +14,6 @@
   import { translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
   import { textTiles } from "../titles/textTiles";
-  import { tileWords } from "../titles/tileWords";
 
   let { library }: { library: TextLibraryView } = $props();
 

@@ -15,6 +15,7 @@
 
   import type { ClipView, ColorSettings, CropView, EditRequest, TextAlignment, TextSettings } from "../../api/types";
   import { quoted, t, translations } from "../../i18n/i18n.svelte";
+  import { LARGEST_ROTATION_IN_DEGREES, LARGEST_SCALE_IN_PERCENT, SMALLEST_SCALE_IN_PERCENT } from "../../preview/mousePlacing";
   import { editor } from "../../state/editor.svelte";
   import { type InspectorTab, inspectorTab, tabToShow } from "../../state/inspectorTab.svelte";
   import type { MessageKey } from "../../i18n/messages.en";
@@ -324,8 +325,8 @@
     </div>
     <AnimatableField {clip} value="positionX" label={t("inspector.positionX")} unit="px" />
     <AnimatableField {clip} value="positionY" label={t("inspector.positionY")} unit="px" />
-    <AnimatableField {clip} value="scale" label={t("inspector.scale")} unit="%" min={1} max={1000} fieldFactor={100} />
-    <AnimatableField {clip} value="rotation" label={t("inspector.rotation")} unit="°" min={-360} max={360} />
+    <AnimatableField {clip} value="scale" label={t("inspector.scale")} unit="%" min={SMALLEST_SCALE_IN_PERCENT} max={LARGEST_SCALE_IN_PERCENT} fieldFactor={100} />
+    <AnimatableField {clip} value="rotation" label={t("inspector.rotation")} unit="°" min={-LARGEST_ROTATION_IN_DEGREES} max={LARGEST_ROTATION_IN_DEGREES} />
     <AnimatableField {clip} value="opacity" label={t("inspector.opacity")} unit="%" min={0} max={100} fieldFactor={100} />
     <div class="row">
       <span>{t("inspector.mirror")}</span>

@@ -95,9 +95,11 @@ import { PreparedVideos } from "./videoPreparation.svelte";
 import { ClipSettingsTool } from "./clipSettings.svelte";
 import { shownTrialOf } from "./editTrials";
 import { ExportChoicesTool } from "./exportChoices.svelte";
+import { ExportCredits } from "./exportCredits.svelte";
 import { FormatTool } from "./formatTool.svelte";
 import { KeyframeTool, movedOntoKeyframe } from "./keyframeTool.svelte";
 import { PictureTool } from "./pictureTool.svelte";
+import { SoundFinder } from "./soundFinder.svelte";
 import { SubtitleTools } from "./subtitleTools.svelte";
 import { TitleTool } from "./titleTool.svelte";
 import { TransitionTool } from "./transitionTool.svelte";
@@ -191,7 +193,8 @@ export class EditorSession {
   facts = $state<AppFacts>({ canPickVideos: false, canShare: false, mediaFolder: "" });
   projects = $state<ProjectSummary[]>([]);
   mediaVideos = $state<MediaVideo[]>([]);
-  view = $state<ProjectView | null>(null);
+  /** The open project. Always replaced whole, never changed in place: its hundreds of clips are not watched one by one. */
+  view = $state.raw<ProjectView | null>(null);
   playheadTicks = $state(0);
   isPlaying = $state(false);
   hasFrame = $state(false);
@@ -307,6 +310,10 @@ export class EditorSession {
   readonly format: FormatTool = new FormatTool(this);
   /** The export sheet's choices (phase 9p): what is exported, at which resolution and quality. */
   readonly exportChoices: ExportChoicesTool = new ExportChoicesTool(this);
+  /** Whom the last export owes a credit for its sounds (decision record 0156). */
+  readonly exportCredits = new ExportCredits();
+  /** *Music and sounds*: found on the internet or on the phone, listened to, added (decision record 0156). */
+  readonly soundFinder: SoundFinder = new SoundFinder(this);
   /** A clip's picture: colour, look, frame, background, key, blend, stabilisation (decision record 0153). */
   readonly picture: PictureTool = new PictureTool(this);
   /** The menu a long press on a clip opens (decision record 0153). */
@@ -360,10 +367,28 @@ export class EditorSession {
     return view && this.selectedClipId !== null ? audioClipOf(view, this.selectedClipId) : null;
   }
 
-  /** Whether every track that plays sound is muted (the timeline's speaker, `setAllTracksMuted`). */
-  get isAllMuted(): boolean {
-    const tracks = this.view?.tracks.filter((track) => track.hasSound) ?? [];
-    return tracks.length > 0 && tracks.every((track) => track.isMuted);
+  /**
+   * What the timeline's speaker shows: whether the sound of the main track's
+   * videos plays or is silenced; `null` when they have none. A project with
+   * another sound silenced, as the speaker did before, is `silenced` too.
+   */
+  get videosSound(): "playing" | "silenced" | null {
+    const main = this.view ? mainTrackOf(this.view) : null;
+    if (this.isAnotherSoundMuted || (main?.hasSound && main.isMuted)) {
+      return "silenced";
+    }
+    return main?.hasSound ? "playing" : null;
+  }
+
+  /**
+   * Whether a track other than the main one has its sound muted: the speaker
+   * muted every track before it silenced the videos alone, and nothing else on
+   * the phone would turn that sound back on.
+   */
+  private get isAnotherSoundMuted(): boolean {
+    const view = this.view;
+    const mainId = view ? mainTrackOf(view)?.id : undefined;
+    return view?.tracks.some((track) => track.id !== mainId && track.hasSound && track.isMuted) ?? false;
   }
 
   /** The selected subtitle cue and its track, when a cue is selected. */
@@ -479,6 +504,7 @@ export class EditorSession {
         const standing = start.export;
         if (standing) {
           this.exportState = { phase: "running", format: standing.format, fraction: 0, filePath: standing.filePath };
+          void this.exportCredits.ask(start.view.openingIdentity, standing.format);
           hear = (event) => this.followExport(event, standing.format);
           const missedEvents = standing.lastEvent ? [standing.lastEvent, ...heardEvents] : heardEvents;
           missedEvents.forEach(hear);
@@ -628,7 +654,7 @@ export class EditorSession {
     }
     // What was refused in the editor is over; what fails from now on is said at home.
     this.failure = null;
-    this.pause();
+    this.pauseAndRest();
     // The back end stops its transcription, its blur analysis and its
     // loudness measure when the project closes.
     this.forgetTranscription();
@@ -641,6 +667,7 @@ export class EditorSession {
     this.title.forget();
     this.transition.forget();
     this.format.forget();
+    this.soundFinder.forget();
     this.picture.forget();
     this.clipMenu.forget();
     await this.inOrder(async () => {
@@ -668,19 +695,19 @@ export class EditorSession {
   /**
    * Stops waiting for what is on its way: the screen can be used again at once.
    * The copies of the files chosen stop too, and those made are deleted, since
-   * nothing will use them: answers the words that say so, `null` when no file
-   * is lost.
+   * nothing will use them; so do the sounds being downloaded. Answers the words
+   * that say so, `null` when no file is lost.
    */
   private leaveLoad(): string | null {
-    const copyingCount = this.load?.copyingCount ?? 0;
+    const lostCount = (this.load?.copyingCount ?? 0) + this.soundFinder.downloadCount;
     // Also those a tool asked for (a video replacing a clip's). Copies that
     // could not be stopped only take storage.
     void backend.stopCopies().catch(() => undefined);
     this.endLoad();
-    if (copyingCount === 0) {
+    if (lostCount === 0) {
       return null;
     }
-    return this.view ? filesNotAdded(copyingCount, this.view.name) : translate("home.projectNotCreated");
+    return this.view ? filesNotAdded(lostCount, this.view.name) : translate("home.projectNotCreated");
   }
 
   /** Moves the playhead and shows its frame; stops playback. */
@@ -721,6 +748,12 @@ export class EditorSession {
     if (wasPlaying) {
       this.sharpenShownFrame();
     }
+  }
+
+  /** Pauses and lets the phone's audio rest at once: the editor is left, or hidden. */
+  pauseAndRest(): void {
+    this.pause();
+    this.sound.rest();
   }
 
   /**
@@ -869,7 +902,7 @@ export class EditorSession {
     );
   }
 
-  /** *Music*: a sound chosen in the file picker, starting where the playhead was at the tap, on a sound lane. */
+  /** *From my phone* in *Music and sounds*: a sound chosen in the file picker, starting where the playhead was at the tap, on a sound lane. */
   async addMusic(): Promise<void> {
     await this.addPickedFiles(
       async () => {
@@ -920,9 +953,18 @@ export class EditorSession {
     }
   }
 
-  /** Mutes every track that plays sound, or lets them all play again. */
-  async setAllMuted(isMuted: boolean): Promise<void> {
-    await this.edit({ type: "setAllTracksMuted", isMuted });
+  /**
+   * The timeline's speaker: silences the main track's videos, the music and the
+   * sounds playing on, or turns their sound back on; every sound at once when
+   * another one is silenced, for nothing else on the phone does it.
+   */
+  async toggleVideosSound(): Promise<void> {
+    const main = this.view ? mainTrackOf(this.view) : null;
+    if (this.isAnotherSoundMuted) {
+      await this.edit({ type: "setAllTracksMuted", isMuted: false });
+    } else if (main) {
+      await this.edit({ type: "setTrackMuted", trackId: main.id, isMuted: !main.isMuted });
+    }
   }
 
   /** Moves the main track's clip `clipId` to `place` in its order (a long press and a drag). */
@@ -1239,6 +1281,8 @@ export class EditorSession {
     this.exportState = { phase: "running", format, fraction: 0, filePath: "" };
     const openingIdentity = this.view?.openingIdentity ?? null;
     this.exportStart = this.inOrder(async () => {
+      // Before the next edit: these are the credits of the file being written.
+      const creditsAsked = this.exportCredits.ask(openingIdentity, format);
       try {
         const started = await backend.startExport(openingIdentity, format, choices, (event) =>
           this.followExport(event, format),
@@ -1250,6 +1294,7 @@ export class EditorSession {
       } catch (error) {
         this.exportState = { phase: "failed", details: describeEditorFailure(error) };
       }
+      await creditsAsked;
     });
     await this.exportStart;
   }
@@ -1271,6 +1316,7 @@ export class EditorSession {
   dismissExport(): void {
     if (this.exportState.phase !== "running" && this.exportState.phase !== "saving") {
       this.exportState = { phase: "idle" };
+      this.exportCredits.forget();
       // Only a page that starts would show it again.
       void backend.forgetExport().catch(() => undefined);
     }
@@ -1515,6 +1561,7 @@ export class EditorSession {
     this.title.forget();
     this.transition.forget();
     this.format.forget();
+    this.soundFinder.forget();
     this.picture.forget();
     this.clipMenu.forget();
     this.preparedVideos.forget();
@@ -1702,7 +1749,7 @@ export class EditorSession {
   }
 
   /** Whether a sheet or a panel is open on a clip, or a finger is changing one: the selection is not to be taken. */
-  private get isWorkingOnClip(): boolean {
+  get isWorkingOnClip(): boolean {
     return (
       this.heldClipId !== null ||
       this.trial !== null ||

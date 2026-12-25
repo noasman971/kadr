@@ -1266,3 +1266,125 @@ Details: [docs/architecture.md](docs/architecture.md).
   of a connection. Use a new port to test a slow download (answers are kept per address).
 - Driving the desktop app through DevTools: send `Emulation.setFocusEmulationEnabled`
   first when testing the keyboard, since the window may not have the focus.
+- **Never prepare sound ahead through `PlaybackSound::mix_range`** (decision 0077): it
+  holds the mixer while it decodes, and a clip played faster, backwards or with effects
+  is decoded whole (Play elsewhere waited 15 s for an hour of sound). Use
+  `prepare_where_playhead_rests` or `prepare_after`. The playback sound is an
+  `OpenProjectSound` in both apps: take it together with the project's snapshot
+  (`open_project_and_its_sound`).
+- Thumbnails and waveforms are kept on disk (`kadr-engine/src/overview_cache.rs`): bump
+  `OVERVIEW_VERSION` when they are made differently, and read a file for an overview
+  through `SourceFingerprint::reading_one_version`, or one replaced meanwhile keeps its
+  old picture under its new name. Tests use a temporary folder, never the user's.
+- `ProxyJobs` has two threads: ask `ProxyBoard::is_busy_with` before queueing, and change
+  the board and tell its states only through `ProxyShared::change_board`, or the page
+  hears them out of order and a stop is lost.
+- `render_preview_frame` takes a kind: `quickStill` is asked only by
+  `preview/stillFrames.ts`, and is always followed by the exact frame, even when it fails.
+- When a fix is taken out to see its test fail, put the old code back exactly: a similar
+  edit can let the test pass and prove nothing.
+- vitest on a busy computer: rerun with `--maxWorkers=2`. A Rust concurrency test that
+  fails only then may be a real race: run its program in a loop.
+- **A page that plays a sound from memory** (a `blob:` address) needs `media-src 'self'
+  blob:` in its `tauri.conf.json` security policy. `vite dev` applies no policy, so the
+  fault shows only in the built app: check with the built page served under the policy.
+- **File names on Android are limited to 255 bytes, not characters**: a name built from a
+  title found on the internet is cut by bytes (`LONGEST_FILE_STEM_IN_BYTES`).
+- `setAllTracksMuted` is no longer the phone's speaker: it silences the main track
+  (`editorSession.toggleVideosSound`). A new way of muting a track there must change
+  `isAnotherSoundMuted` too.
+- A `BottomSheet` whose heading is a field must stay pullable by it: a finger is left to
+  the field only while it is focused, and the field and tabs need `touch-action`.
+- **A sheet that closes by itself on the phone** closes under a finger: count every
+  `pointerdown` on it as something else being done (`SoundFinder.noteTouch`), and never
+  close within half a second of the tap that asked.
+- **What lands late carries a moment that may be gone**: a sound asked for at a time cut
+  out meanwhile lengthens the video with black (`start_still_in_video`).
+- **The moving tiles are shared** (decisions 0154 and 0155): `apps/desktop/src/lib/transitions/`
+  (`transitionDrawing.ts`, `tileClock.ts`, `cutFrames.ts`, `cuts.ts`) and `titles/`
+  (`tilePlayer.ts`, `tileWords.ts`, `titleMotion.ts`) are imported by the phone. Keep them
+  free of packages and `.svelte` imports, and run both front ends' tests after a change.
+- A Svelte `$effect` that calls a function returning early follows only what was read
+  before the return: read what it must follow in the effect itself (`void wantedFrame`).
+- `playback.playStretch` plays a part of the edit once and rests where it is told; a
+  pause, a seek or Play ends it. A new way of starting playback goes through `play`. A
+  tool that acts at the playhead asks `playback.isShowingStretch`: the stretch moved it,
+  not the person.
+- The desktop library's header has no room to spare at 248 px (windows up to 1360 px
+  wide): measure `scrollWidth` against `clientWidth` with the Media tab open, in French
+  and in English. A scrolling grid of tiles has `scrollbar-gutter: stable`.
+- Driving the app from a script after edits: once Vite has reloaded the page, the modules
+  have `?t=` addresses. Import the address found in
+  `performance.getEntriesByType("resource")`, or the script gets a second copy of the
+  editor's state.
+- **Placing with the mouse on the desktop's preview** (decision 0159): `placeTool.trial`
+  is the edit letting go will send, and the preview draws it without making it. A new
+  overlay on the preview that shows a clip's own place hides or follows while it is set,
+  and asks for its place again afterwards, as the blur boxes do. `alignmentGuides.ts`,
+  `pictureGestures.ts` and `canvasElements.ts` (`apps/desktop/src/lib/preview/`) are
+  shared with the phone: keep them free of packages and of the desktop's state.
+- **Line up a clip's own place, not where it is drawn**: an animation, a transition or a
+  stabilisation draws it beside its place at that moment, and a title "centred" on what
+  is drawn is saved off centre. Guides take `restingBounds`
+  (`ClipSourcePlacement::resting_bounds`), handles and boxes the drawn matrix.
+- **A pointer's capture can be lost with the button still down** (`lostpointercapture`):
+  never end a drag on it. Listen for moves and the release on the window, and end on
+  `pointercancel` or a move whose `buttons` no longer hold the button.
+- `100vh` and `100vw` inside the desktop's `body` are multiplied by the interface size
+  (CSS `zoom`): divide them by `var(--interface-scale, 1)`, as `Dialog.svelte` does.
+- Driving the running desktop app on a loaded computer: a hidden window's page gets idle
+  priority and may not run at all. Start it with `--disable-renderer-backgrounding
+  --disable-backgrounding-occluded-windows` in `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`.
+- **Loops the compiler turns into vector instructions** (`kadr-vision`, decision 0079):
+  name each array of sums separately and fill them in one plain `for index in 0..COUNT`
+  over zipped slices. The same sums in an array of arrays, or in a function generic over
+  the number of templates, ran twice as slow. Time old and new code in one program
+  before keeping such a change.
+- **New images cost more than their arithmetic** on Windows: a 640 × 360 pyramid took
+  700 µs in new memory and 100 µs in memory already there. In an analysis, fill spent
+  frames again (`refill`, `take_spent_frame`).
+- **The analyses' threads** (`region_tracking/passes.rs`, `stabilization/frame_motions.rs`)
+  are scoped threads with bounded channels, never rayon's global pool. A new step looks
+  for a stop before each frame, hands an error on, and ends when the next thread is gone:
+  test it with `test_media::DrawnVideo`, whose `is_open()` tells whether a thread still
+  holds the video.
+- **An analysis opens its video with `open_video_source_for_analysis`** and a limit of
+  decoding threads, never with `open_video_source_as_described`: FFmpeg starts one per
+  hardware thread, and the preview's frames then took up to twice as long.
+- **Tracking images are bounded by their width only**: a portrait video's are 2.25 times
+  larger than a landscape one's. Give figures per frame (memory, chunk length) for both.
+- **Measuring the preview while something else runs**: set `RAYON_NUM_THREADS=1`, as the
+  app's preview thread does, and look at the 95 % figure as well as the median. A
+  processor affinity mask imitates a small processor for FFmpeg, not for Rust's
+  `available_parallelism` on Windows.
+- The mobile `editorSession.view` is `$state.raw` (decision 0127), as on the desktop:
+  always give it a new view, never change the one shown in place, or nothing is drawn
+  again.
+- **What an export costs on a phone** is in its log line (`adb logcat -s Kadr`,
+  `mediacodec/writing_report.rs`): read it before making an export quicker. Two ideas
+  that looked sure (16 sound frames ahead, waiting on the encoder's free buffer) showed no
+  gain on the emulator and were not kept.
+- The phone's sound output is stopped with `SoundPlayer.stop()` (awake 15 s more) or
+  `rest()` (suspended at once): use `editorSession.pauseAndRest()` where the app is hidden
+  or the project left. Every touch calls `stop()` again: what a pause plans must not be
+  cancelled by the next one (`restNumber`), or the phone's audio never rests.
+- Android's `grep` does not know `\|` in a basic expression: in `adb shell`, use
+  `grep -E 'a|b'`, or a test's output silently disappears.
+- A session's scratchpad is shared by all the agents it starts: each works in a folder of
+  its own there.
+- **Ready looks** (decision 0158) are recognised by their file's name,
+  `kadr-look-<id>.cube`: never change the id or the figures of a released look, give a
+  better version a new id. The apps' list is `apps/desktop/src/lib/color/readyLooks.ts`.
+  Look at the example `look_contact_sheet` after a change.
+- **Look tiles** show the clip's exact frame with its blurs, from the proxy when it is
+  ready: never the closest keyframe, or a hidden face shows beside its blur. The project's
+  view does not say where a tracked blur's box is on each frame: a picture the front end
+  keeps of a blurred clip depends on the view's `revision`.
+- An edit that records nothing must not offer *Undo*: `undoActionFor` takes the last step
+  for the one just made, and would undo the change before. Have the back end say how much
+  changed (`changedClipCount`).
+- A choice compared with what the clip has (a tile already chosen) is compared inside the
+  queue (`applyChange`, `sendChange`, `editInTurn`), once the edits before it are
+  answered: compared at the click, the second of two quick clicks was dropped.
+- On the phone, a button in a notice must be above an open sheet's backdrop
+  (`EditorNotice.svelte`, `.over-sheets`), or the touch closes the sheet instead.

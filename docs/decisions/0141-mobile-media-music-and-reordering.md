@@ -65,7 +65,10 @@ Option 2.
   in another drag.
 - **Mute all**: a speaker at the left of the main track, over the clips that
   slide under it, mutes every track that plays sound (`SetAllTracksMuted`), or
-  lets them all play again.
+  lets them all play again. *Since 2026-12-25 (decision 0156, music found on the
+  internet)*, it silences only the main track's videos (`SetTrackMuted`), so that
+  music can replace their sound. In a project where another sound was silenced so, the
+  first tap turns them all back on.
 - **Photos the engine would read wrong are rewritten when copied.** Android's
   engine reads PNG, JPEG and WebP with the `image` crate and draws their
   pixels as stored. A HEIC photo (some phones' default) or one stored on its

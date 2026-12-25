@@ -89,6 +89,9 @@
 //! reference. Rolling-shutter wobble, parallax and motion blur
 //! are not modelled.
 
+use std::ops::Range;
+use std::sync::Arc;
+
 use thiserror::Error;
 
 use crate::geometry::{Point, SimilarityTransform};
@@ -186,6 +189,9 @@ const MAXIMUM_SCALE_CHANGE_PER_FRAME: f32 = 1.05;
 /// Brightness levels of the histograms compared to recognise a cut.
 const HISTOGRAM_BIN_COUNT: usize = 32;
 
+/// Neighbouring pixels a histogram counts in separate places.
+const PIXELS_COUNTED_APART: usize = 8;
+
 /// Two frames whose histograms share less than this are a cut.
 const MINIMUM_HISTOGRAM_INTERSECTION: f32 = 0.5;
 
@@ -216,7 +222,9 @@ pub enum CameraMotionError {
 /// Frames are given in order with [`CameraMotionEstimator::push_frame`], usually
 /// shrunk to about 640 pixels wide
 /// ([`shrink_factor_for_tracking`](crate::shrink_factor_for_tracking)). Only the
-/// previous frame is kept.
+/// previous frame is kept. A program with several threads makes the frames ready
+/// ahead ([`CameraMotionFrame`]) and splits the points to follow
+/// ([`PointsToFollow`]) between them.
 ///
 /// ```
 /// use kadr_vision::camera_motion::CameraMotionEstimator;
@@ -251,17 +259,118 @@ pub enum CameraMotionError {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct CameraMotionEstimator {
-    previous_frame: Option<AnalysedFrame>,
+    previous_frame: Option<Arc<CameraMotionFrame>>,
+    /// The frame before the previous one, until its memory is taken back.
+    spent_frame: Option<Arc<CameraMotionFrame>>,
     /// The last measured shift, where the following starts from.
     expected_motion: (f32, f32),
 }
 
-/// What is kept of the previous frame.
+/// A frame made ready for the [`CameraMotionEstimator`]: its smaller sizes, the
+/// points worth following in it and its brightness histogram.
+///
+/// None of this depends on the other frames, and it takes about a third of the
+/// time: several frames can be made ready at once, each on its own thread, then
+/// compared in order ([`CameraMotionEstimator::push_prepared_frame`]). An
+/// analysis goes through thousands of frames: filling one again
+/// ([`Self::refill`]) is much faster than making a new one, whose memory the
+/// system has to hand out.
 #[derive(Debug, Clone)]
-struct AnalysedFrame {
+pub struct CameraMotionFrame {
     pyramid: ImagePyramid,
     points: Vec<Point>,
     histogram: BrightnessHistogram,
+}
+
+impl Default for CameraMotionFrame {
+    /// A frame with no pixel, to be filled.
+    fn default() -> Self {
+        Self::new(GreyImage::default())
+    }
+}
+
+impl CameraMotionFrame {
+    /// Makes `image` ready.
+    pub fn new(image: GreyImage) -> Self {
+        let histogram = BrightnessHistogram::of(&image);
+        let points = points_worth_following(&image);
+        Self {
+            pyramid: ImagePyramid::new(image, PYRAMID_SMALLEST_SIDE_IN_PIXELS),
+            points,
+            histogram,
+        }
+    }
+
+    /// Makes another image ready in this frame's memory: `fill` writes it over
+    /// the one there.
+    ///
+    /// # Errors
+    ///
+    /// `fill`'s. The frame then shows nothing in particular, and can be filled
+    /// again.
+    pub fn refill<Error>(
+        &mut self,
+        fill: impl FnOnce(&mut GreyImage) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.pyramid.refill(PYRAMID_SMALLEST_SIDE_IN_PIXELS, fill)?;
+        self.histogram = BrightnessHistogram::of(self.image());
+        self.points = points_worth_following(self.image());
+        Ok(())
+    }
+
+    fn image(&self) -> &GreyImage {
+        self.pyramid.level(0)
+    }
+}
+
+/// Points of a frame and where the next frame shows them, in the order of the
+/// points.
+type FollowedPoints = Vec<(Point, Point)>;
+
+/// The points of a frame to follow into the next one: most of the work left once
+/// both frames are ready.
+///
+/// Each point is followed on its own: [`Self::split`] makes parts that several
+/// threads can follow at once. Their answers, one after the other in the order of
+/// the parts, are the answer of the whole.
+#[derive(Debug, Clone)]
+pub struct PointsToFollow {
+    previous: Arc<CameraMotionFrame>,
+    current: Arc<CameraMotionFrame>,
+    /// Which points of `previous`.
+    range: Range<usize>,
+    expected_motion: (f32, f32),
+}
+
+impl PointsToFollow {
+    /// These points in `part_count` parts of about the same size (at least one),
+    /// in order. Some are empty when there are fewer points than parts.
+    pub fn split(&self, part_count: usize) -> Vec<Self> {
+        let part_count = part_count.max(1);
+        let bound = |part: usize| self.range.start + self.range.len() * part / part_count;
+        (0..part_count)
+            .map(|part| Self {
+                range: bound(part)..bound(part + 1),
+                ..self.clone()
+            })
+            .collect()
+    }
+
+    /// Follows the points into the next frame and back. Those that could not be
+    /// followed are left out.
+    pub fn follow(&self) -> Vec<(Point, Point)> {
+        let (previous, current) = (&self.previous.pyramid, &self.current.pyramid);
+        let coarsest_level = COARSEST_LEVEL
+            .min(previous.level_count() - 1)
+            .min(current.level_count() - 1);
+        follow_points_both_ways(
+            previous,
+            current,
+            &self.previous.points[self.range.clone()],
+            self.expected_motion,
+            coarsest_level,
+        )
+    }
 }
 
 impl CameraMotionEstimator {
@@ -277,61 +386,84 @@ impl CameraMotionEstimator {
     /// (`(width / 2, height / 2)`), in this frame's pixels. Returns `None` for the
     /// first frame and when the motion cannot be measured (a cut, a uniform or
     /// blurred frame, too much changing at once).
+    ///
+    /// # Errors
+    ///
+    /// The frame does not have the size of the first one.
     pub fn push_frame(
         &mut self,
         frame: GreyImage,
     ) -> Result<Option<SimilarityTransform>, CameraMotionError> {
-        if let Some(previous) = &self.previous_frame {
-            let expected = previous.pyramid.level(0);
-            if (frame.width(), frame.height()) != (expected.width(), expected.height()) {
-                return Err(CameraMotionError::FrameSizeChanged {
-                    width: frame.width(),
-                    height: frame.height(),
-                    expected_width: expected.width(),
-                    expected_height: expected.height(),
-                });
+        self.push_prepared_frame(CameraMotionFrame::new(frame), PointsToFollow::follow)
+    }
+
+    /// [`Self::push_frame`] with a frame made ready beforehand. `follow` answers
+    /// what [`PointsToFollow::follow`] does, from the parts of the points it had
+    /// followed at once if it likes: the motion is the same to the bit.
+    ///
+    /// # Errors
+    ///
+    /// The frame does not have the size of the first one.
+    pub fn push_prepared_frame(
+        &mut self,
+        frame: CameraMotionFrame,
+        follow: impl FnOnce(&PointsToFollow) -> Vec<(Point, Point)>,
+    ) -> Result<Option<SimilarityTransform>, CameraMotionError> {
+        let current = Arc::new(frame);
+        let motion = match &self.previous_frame {
+            Some(previous) => {
+                check_same_size(previous.image(), current.image())?;
+                measure_motion(previous, &current, self.expected_motion, follow)
             }
-        }
-        let histogram = BrightnessHistogram::of(&frame);
-        let pyramid = ImagePyramid::new(frame, PYRAMID_SMALLEST_SIDE_IN_PIXELS);
-        let motion = self.previous_frame.as_ref().and_then(|previous| {
-            measure_motion(previous, &pyramid, &histogram, self.expected_motion)
-        });
+            None => None,
+        };
         self.expected_motion = motion.map_or((0.0, 0.0), |motion| {
             (motion.shift_x_in_pixels, motion.shift_y_in_pixels)
         });
-        let points = points_worth_following(pyramid.level(0));
-        self.previous_frame = Some(AnalysedFrame {
-            pyramid,
-            points,
-            histogram,
-        });
+        self.spent_frame = self.previous_frame.replace(current);
         Ok(motion)
     }
+
+    /// The frame the last ones no longer need, to be filled again; `None` when
+    /// there is none, or when it was taken already.
+    pub fn take_spent_frame(&mut self) -> Option<CameraMotionFrame> {
+        self.spent_frame.take().and_then(Arc::into_inner)
+    }
+}
+
+/// Refuses a frame that does not have the size of the one before it.
+fn check_same_size(previous: &GreyImage, frame: &GreyImage) -> Result<(), CameraMotionError> {
+    if (frame.width(), frame.height()) == (previous.width(), previous.height()) {
+        return Ok(());
+    }
+    Err(CameraMotionError::FrameSizeChanged {
+        width: frame.width(),
+        height: frame.height(),
+        expected_width: previous.width(),
+        expected_height: previous.height(),
+    })
 }
 
 /// The camera's motion from `previous` to `current`, if it can be measured.
 fn measure_motion(
-    previous: &AnalysedFrame,
-    current: &ImagePyramid,
-    current_histogram: &BrightnessHistogram,
+    previous: &Arc<CameraMotionFrame>,
+    current: &Arc<CameraMotionFrame>,
     expected_motion: (f32, f32),
+    follow: impl FnOnce(&PointsToFollow) -> FollowedPoints,
 ) -> Option<SimilarityTransform> {
-    if previous.histogram.intersection_with(current_histogram) < MINIMUM_HISTOGRAM_INTERSECTION {
+    if previous.histogram.intersection_with(&current.histogram) < MINIMUM_HISTOGRAM_INTERSECTION {
         return None;
     }
-    let coarsest_level = COARSEST_LEVEL
-        .min(previous.pyramid.level_count() - 1)
-        .min(current.level_count() - 1);
-    let followed = follow_points_both_ways(
-        &previous.pyramid,
-        current,
-        &previous.points,
+    let followed = follow(&PointsToFollow {
+        previous: Arc::clone(previous),
+        current: Arc::clone(current),
+        range: 0..previous.points.len(),
         expected_motion,
-        coarsest_level,
+    });
+    let (width, height) = (
+        current.image().width() as f32,
+        current.image().height() as f32,
     );
-    let image = current.level(0);
-    let (width, height) = (image.width() as f32, image.height() as f32);
     fit_camera_motion(
         &followed,
         previous.points.len(),
@@ -583,33 +715,38 @@ fn is_plausible_for_one_frame(motion: &SimilarityTransform) -> bool {
 /// The most textured point of each cell of the grid (step 1 of the module
 /// documentation), at the centre of its pixel.
 fn points_worth_following(image: &GreyImage) -> Vec<Point> {
-    let (width, height) = (image.width(), image.height());
-    let (columns_of_cells, rows_of_cells) = if width >= height {
+    let border = 2 * POINT_BORDER_IN_PIXELS;
+    let (columns_of_cells, rows_of_cells) = if image.width() >= image.height() {
         (CELLS_ALONG_LONGER_SIDE, CELLS_ALONG_SHORTER_SIDE)
     } else {
         (CELLS_ALONG_SHORTER_SIDE, CELLS_ALONG_LONGER_SIDE)
     };
-    let Some(scores) = CornerScores::of(image) else {
-        return Vec::new();
-    };
-    if scores.width < columns_of_cells || scores.height < rows_of_cells {
+    // The pixels scored are those inside the border.
+    let (width, height) = (
+        image.width().saturating_sub(border),
+        image.height().saturating_sub(border),
+    );
+    if width < columns_of_cells || height < rows_of_cells {
         return Vec::new();
     }
-    let mut best_of_each_cell: Vec<(f32, Point)> =
-        Vec::with_capacity(columns_of_cells * rows_of_cells);
-    for cell_row in 0..rows_of_cells {
-        let rows = cell_row * scores.height / rows_of_cells
-            ..(cell_row + 1) * scores.height / rows_of_cells;
-        for cell_column in 0..columns_of_cells {
-            let columns = cell_column * scores.width / columns_of_cells
-                ..(cell_column + 1) * scores.width / columns_of_cells;
-            if let Some(best) = scores.best_in(rows.clone(), columns) {
-                best_of_each_cell.push(best);
-            }
+    let mut best_of_each_cell: Vec<Option<(f32, Point)>> =
+        vec![None; columns_of_cells * rows_of_cells];
+    let mut cell_row = 0;
+    for_each_row_of_corner_scores(image, |row, scores| {
+        while row >= (cell_row + 1) * height / rows_of_cells {
+            cell_row += 1;
         }
-    }
+        let best_of_this_row =
+            &mut best_of_each_cell[cell_row * columns_of_cells..(cell_row + 1) * columns_of_cells];
+        for (cell_column, best) in best_of_this_row.iter_mut().enumerate() {
+            let first_column = cell_column * width / columns_of_cells;
+            let end_column = (cell_column + 1) * width / columns_of_cells;
+            keep_best_score(best, &scores[first_column..end_column], first_column, row);
+        }
+    });
     let best_score = best_of_each_cell
         .iter()
+        .flatten()
         .map(|(score, _)| *score)
         .fold(0.0_f32, f32::max);
     let minimum_score = (MINIMUM_TEXTURE_PER_PIXEL
@@ -617,145 +754,163 @@ fn points_worth_following(image: &GreyImage) -> Vec<Point> {
         .max(MINIMUM_SCORE_FRACTION_OF_BEST * best_score);
     best_of_each_cell
         .into_iter()
+        .flatten()
         .filter(|(score, _)| *score >= minimum_score)
         .map(|(_, point)| point)
         .collect()
 }
 
-/// Shi and Tomasi's score of every pixel inside the border: the smallest
-/// eigenvalue of its 7 × 7 structure tensor.
-struct CornerScores {
-    /// Scores, row after row, of the `width × height` pixels inside the border.
-    scores: Vec<f32>,
-    width: usize,
-    height: usize,
-}
-
-impl CornerScores {
-    /// The scores of `image`, or `None` when nothing is left inside the border.
-    fn of(image: &GreyImage) -> Option<Self> {
-        let (image_width, image_height) = (image.width(), image.height());
-        let border = POINT_BORDER_IN_PIXELS;
-        let half = SCORE_WINDOW_HALF_SIDE_IN_PIXELS;
-        if image_width <= 2 * border || image_height <= 2 * border {
-            return None;
-        }
-        let (width, height) = (image_width - 2 * border, image_height - 2 * border);
-        // Slope products are needed `half` pixels around the scored area.
-        let (products_width, products_height) = (width + 2 * half, height + 2 * half);
-        let first = border - half;
-        let values = image.values();
-        let mut products = vec![[0.0_f32; 3]; products_width * products_height];
-        for row in 0..products_height {
-            let image_row = first + row;
-            for column in 0..products_width {
-                let image_column = first + column;
-                let at = image_row * image_width + image_column;
-                let slope_x = (values[at + 1] - values[at - 1]) / 2.0;
-                let slope_y = (values[at + image_width] - values[at - image_width]) / 2.0;
-                products[row * products_width + column] =
-                    [slope_x * slope_x, slope_x * slope_y, slope_y * slope_y];
-            }
-        }
-        let horizontal = window_sums_along_rows(&products, products_width, width);
-        let mut scores = Vec::with_capacity(width * height);
-        // Running sums down the columns, in f64 so that adding and removing rows
-        // leaves no rounding behind.
-        let mut sums = vec![[0.0_f64; 3]; width];
-        for row in 0..SCORE_WINDOW_SIDE_IN_PIXELS {
-            add_row(&mut sums, &horizontal[row * width..(row + 1) * width], 1.0);
-        }
-        for row in 0..height {
-            if row > 0 {
-                let entering = row + SCORE_WINDOW_SIDE_IN_PIXELS - 1;
-                add_row(
-                    &mut sums,
-                    &horizontal[entering * width..(entering + 1) * width],
-                    1.0,
-                );
-                let leaving = row - 1;
-                add_row(
-                    &mut sums,
-                    &horizontal[leaving * width..(leaving + 1) * width],
-                    -1.0,
-                );
-            }
-            scores.extend(sums.iter().map(|&[xx, xy, yy]| {
-                ((xx + yy - ((xx - yy).powi(2) + 4.0 * xy * xy).sqrt()) / 2.0) as f32
-            }));
-        }
-        Some(Self {
-            scores,
-            width,
-            height,
-        })
-    }
-
-    /// The best score of the pixels in `rows` × `columns` (inside the border), and
-    /// the centre of its pixel in the image. `None` for an empty cell.
-    fn best_in(
-        &self,
-        rows: std::ops::Range<usize>,
-        columns: std::ops::Range<usize>,
-    ) -> Option<(f32, Point)> {
-        let mut best: Option<(f32, usize, usize)> = None;
-        for row in rows {
-            for column in columns.clone() {
-                let score = self.scores[row * self.width + column];
-                if best.is_none_or(|(best_score, _, _)| score > best_score) {
-                    best = Some((score, column, row));
-                }
-            }
-        }
-        best.map(|(score, column, row)| {
-            (
+/// Puts in `best` the best of itself and `scores`, those of the pixels of row
+/// `row` from column `first_column` on (inside the border), with the centre of
+/// its pixel in the image. The first of two equal scores is kept.
+fn keep_best_score(
+    best: &mut Option<(f32, Point)>,
+    scores: &[f32],
+    first_column: usize,
+    row: usize,
+) {
+    for (offset, &score) in scores.iter().enumerate() {
+        if best.is_none_or(|(best_score, _)| score > best_score) {
+            *best = Some((
                 score,
                 Point {
-                    x: (POINT_BORDER_IN_PIXELS + column) as f32 + 0.5,
+                    x: (POINT_BORDER_IN_PIXELS + first_column + offset) as f32 + 0.5,
                     y: (POINT_BORDER_IN_PIXELS + row) as f32 + 0.5,
                 },
-            )
-        })
+            ));
+        }
     }
 }
 
-/// For each row of `products` (`products_width` wide), the sums over the 7
-/// pixels centred on each of the `width` middle columns.
-fn window_sums_along_rows(
-    products: &[[f32; 3]],
-    products_width: usize,
-    width: usize,
-) -> Vec<[f32; 3]> {
-    let mut sums = Vec::with_capacity(products.len() / products_width * width);
-    for row in products.chunks_exact(products_width) {
-        let mut running = [0.0_f64; 3];
-        for product in &row[..SCORE_WINDOW_SIDE_IN_PIXELS] {
-            add_product(&mut running, product, 1.0);
-        }
-        for column in 0..width {
-            if column > 0 {
-                add_product(
-                    &mut running,
-                    &row[column + SCORE_WINDOW_SIDE_IN_PIXELS - 1],
-                    1.0,
-                );
-                add_product(&mut running, &row[column - 1], -1.0);
+/// `Ix²`, `IxIy` and `Iy²`, or their sums over a window, for a row of pixels:
+/// each kind in its own line, which the compiler adds up several at a time.
+type StructureTensorRow<Value> = [Vec<Value>; 3];
+
+/// Gives `on_row` Shi and Tomasi's score of every pixel of `image` inside the
+/// border, one row at a time, with the row's number inside the border: the
+/// smallest eigenvalue of the pixel's 7 × 7 structure tensor.
+///
+/// Only the last seven rows are kept, in the same memory from one row to the
+/// next: writing the products, the sums and the scores of the whole picture
+/// down took most of the time, in memory the system had to hand out for every
+/// frame.
+fn for_each_row_of_corner_scores(image: &GreyImage, mut on_row: impl FnMut(usize, &[f32])) {
+    const SIDE: usize = SCORE_WINDOW_SIDE_IN_PIXELS;
+    let border = POINT_BORDER_IN_PIXELS;
+    if image.width() <= 2 * border || image.height() <= 2 * border {
+        return;
+    }
+    let (width, height) = (image.width() - 2 * border, image.height() - 2 * border);
+    // Slope products are needed `half` pixels around the scored area.
+    let first = border - SCORE_WINDOW_HALF_SIDE_IN_PIXELS;
+    let mut products: StructureTensorRow<f32> =
+        std::array::from_fn(|_| vec![0.0; width + 2 * SCORE_WINDOW_HALF_SIDE_IN_PIXELS]);
+    // The sums along the rows of the window, the oldest first replaced…
+    let mut sums_along_rows: [StructureTensorRow<f32>; SIDE] =
+        std::array::from_fn(|_| std::array::from_fn(|_| vec![0.0; width]));
+    let mut entering: StructureTensorRow<f32> = std::array::from_fn(|_| vec![0.0; width]);
+    // …and the running sums of those down the columns, in f64 so that adding and
+    // removing rows leaves no rounding behind.
+    let mut sums: StructureTensorRow<f64> = std::array::from_fn(|_| vec![0.0; width]);
+    let mut scores = vec![0.0_f32; width];
+    for row in 0..height + SIDE - 1 {
+        write_slope_products(image, first + row, first, &mut products);
+        write_window_sums_along_row(&products, &mut entering);
+        let leaving = &mut sums_along_rows[row % SIDE];
+        for ((sums, entering), leaving) in sums.iter_mut().zip(&entering).zip(&*leaving) {
+            if row < SIDE {
+                add_row(sums, entering);
+            } else {
+                add_and_remove_row(sums, entering, leaving);
             }
-            sums.push(running.map(|sum| sum as f32));
+        }
+        std::mem::swap(leaving, &mut entering);
+        if let Some(scored_row) = (row + 1).checked_sub(SIDE) {
+            write_smallest_eigenvalues(&sums, &mut scores);
+            on_row(scored_row, &scores);
         }
     }
-    sums
 }
 
-fn add_product(running: &mut [f64; 3], product: &[f32; 3], sign: f64) {
-    for (sum, value) in running.iter_mut().zip(product) {
-        *sum += sign * f64::from(*value);
+/// The products of the brightness slopes (central differences) of the pixels of
+/// row `row` of `image`, from column `first_column` on.
+fn write_slope_products(
+    image: &GreyImage,
+    row: usize,
+    first_column: usize,
+    products: &mut StructureTensorRow<f32>,
+) {
+    let [products_xx, products_xy, products_yy] = products;
+    let count = products_xx.len();
+    let pixels_from = |row: usize, column: usize| {
+        let start = row * image.width() + column;
+        &image.values()[start..start + count]
+    };
+    let neighbours = pixels_from(row, first_column + 1)
+        .iter()
+        .zip(pixels_from(row, first_column - 1))
+        .zip(pixels_from(row + 1, first_column))
+        .zip(pixels_from(row - 1, first_column));
+    let products = products_xx.iter_mut().zip(products_xy).zip(products_yy);
+    for (((xx, xy), yy), (((right, left), below), above)) in products.zip(neighbours) {
+        let slope_x = (right - left) / 2.0;
+        let slope_y = (below - above) / 2.0;
+        *xx = slope_x * slope_x;
+        *xy = slope_x * slope_y;
+        *yy = slope_y * slope_y;
     }
 }
 
-fn add_row(sums: &mut [[f64; 3]], row: &[[f32; 3]], sign: f64) {
-    for (sum, product) in sums.iter_mut().zip(row) {
-        add_product(sum, product, sign);
+/// For each column of `sums`, the sums of the 7 neighbouring `products` whose
+/// first one has the same number: running sums, in f64.
+fn write_window_sums_along_row(
+    products: &StructureTensorRow<f32>,
+    sums: &mut StructureTensorRow<f32>,
+) {
+    const SIDE: usize = SCORE_WINDOW_SIDE_IN_PIXELS;
+    let mut running = [0.0_f64; 3];
+    for (running, products) in running.iter_mut().zip(products) {
+        for &product in &products[..SIDE] {
+            *running += f64::from(product);
+        }
+    }
+    for (sums, running) in sums.iter_mut().zip(running) {
+        sums[0] = running as f32;
+    }
+    let moves = sums[0].len() - 1;
+    let entering = products.each_ref().map(|row| &row[SIDE..SIDE + moves]);
+    let leaving = products.each_ref().map(|row| &row[..moves]);
+    let later_sums = sums.each_mut().map(|row| &mut row[1..=moves]);
+    // The three kinds go on side by side: each addition waits for the one before
+    // it in its own sum only.
+    for index in 0..moves {
+        for kind in 0..3 {
+            running[kind] += f64::from(entering[kind][index]);
+            running[kind] -= f64::from(leaving[kind][index]);
+            later_sums[kind][index] = running[kind] as f32;
+        }
+    }
+}
+
+fn add_row(sums: &mut [f64], entering: &[f32]) {
+    for (sum, &entering) in sums.iter_mut().zip(entering) {
+        *sum += f64::from(entering);
+    }
+}
+
+fn add_and_remove_row(sums: &mut [f64], entering: &[f32], leaving: &[f32]) {
+    for ((sum, &entering), &leaving) in sums.iter_mut().zip(entering).zip(leaving) {
+        *sum += f64::from(entering);
+        *sum -= f64::from(leaving);
+    }
+}
+
+/// The smallest eigenvalue of each structure tensor of `sums`.
+fn write_smallest_eigenvalues(sums: &StructureTensorRow<f64>, eigenvalues: &mut [f32]) {
+    let [sums_xx, sums_xy, sums_yy] = sums;
+    let tensors = sums_xx.iter().zip(sums_xy).zip(sums_yy);
+    for (eigenvalue, ((xx, xy), yy)) in eigenvalues.iter_mut().zip(tensors) {
+        *eigenvalue = ((xx + yy - ((xx - yy).powi(2) + 4.0 * xy * xy).sqrt()) / 2.0) as f32;
     }
 }
 
@@ -768,12 +923,24 @@ struct BrightnessHistogram {
 
 impl BrightnessHistogram {
     fn of(image: &GreyImage) -> Self {
-        let mut counts = [0_u32; HISTOGRAM_BIN_COUNT];
         let bins_per_level = HISTOGRAM_BIN_COUNT as f32 / (BRIGHTEST_GREY_LEVEL + 1.0);
-        for value in image.values() {
-            let bin = (value.max(0.0) * bins_per_level) as usize;
-            counts[bin.min(HISTOGRAM_BIN_COUNT - 1)] += 1;
+        let last_bin = HISTOGRAM_BIN_COUNT as f32 - 1.0;
+        let bin_of = |value: f32| (value * bins_per_level).clamp(0.0, last_bin) as i32;
+        // Neighbouring pixels usually fall in the same bin: counted in the same
+        // place, each would wait for the count before it to be written. They are
+        // counted apart, then added.
+        let mut partial_counts = [[0_u32; HISTOGRAM_BIN_COUNT]; PIXELS_COUNTED_APART];
+        let (groups, others) = image.values().as_chunks::<PIXELS_COUNTED_APART>();
+        for group in groups {
+            let bins = group.map(bin_of);
+            for (counts, bin) in partial_counts.iter_mut().zip(bins) {
+                counts[bin as usize % HISTOGRAM_BIN_COUNT] += 1;
+            }
         }
+        for &value in others {
+            partial_counts[0][bin_of(value) as usize] += 1;
+        }
+        let counts = std::array::from_fn(|bin| partial_counts.iter().map(|part| part[bin]).sum());
         Self {
             counts,
             pixel_count: image.values().len() as u32,
@@ -863,6 +1030,217 @@ mod tests {
         portrait_cells.sort_unstable();
         portrait_cells.dedup();
         assert_eq!(portrait_cells.len(), portrait.len());
+    }
+
+    /// The scores of the pixels inside the border, row after row, as their
+    /// definition says: the slope products of the whole picture, their running
+    /// sums along the rows, then down the columns. Slow, and the reference.
+    fn scores_from_whole_pictures(image: &GreyImage) -> Vec<Vec<f32>> {
+        const SIDE: usize = SCORE_WINDOW_SIDE_IN_PIXELS;
+        let border = POINT_BORDER_IN_PIXELS;
+        let (width, height) = (image.width() - 2 * border, image.height() - 2 * border);
+        let running_sums = |products: Vec<[f64; 3]>, count: usize| -> Vec<[f64; 3]> {
+            let mut sums = [0.0_f64; 3];
+            let mut add = |product: [f64; 3], sign: f64| {
+                sums = std::array::from_fn(|kind| sums[kind] + sign * product[kind]);
+                sums
+            };
+            let first = (0..SIDE).map(|index| add(products[index], 1.0)).last();
+            let others = (1..count).map(|index| {
+                add(products[index + SIDE - 1], 1.0);
+                add(products[index - 1], -1.0)
+            });
+            first.into_iter().chain(others).collect()
+        };
+        let first = border - SCORE_WINDOW_HALF_SIDE_IN_PIXELS;
+        let along_rows: Vec<Vec<[f64; 3]>> = (0..height + SIDE - 1)
+            .map(|row| {
+                let products = (0..width + SIDE - 1)
+                    .map(|column| {
+                        let (x, y) = (first + column, first + row);
+                        let slope_x = (image.value(x + 1, y) - image.value(x - 1, y)) / 2.0;
+                        let slope_y = (image.value(x, y + 1) - image.value(x, y - 1)) / 2.0;
+                        [slope_x * slope_x, slope_x * slope_y, slope_y * slope_y].map(f64::from)
+                    })
+                    .collect();
+                running_sums(products, width)
+            })
+            .collect();
+        let mut scores = vec![vec![0.0; width]; height];
+        for column in 0..width {
+            let sums_along_rows = along_rows
+                .iter()
+                .map(|row| row[column].map(|sum| f64::from(sum as f32)))
+                .collect();
+            for (row, [xx, xy, yy]) in running_sums(sums_along_rows, height)
+                .into_iter()
+                .enumerate()
+            {
+                let root = ((xx - yy).powi(2) + 4.0 * xy * xy).sqrt();
+                scores[row][column] = ((xx + yy - root) / 2.0) as f32;
+            }
+        }
+        scores
+    }
+
+    /// A picture with noise in every pixel, flat stretches and hard edges.
+    fn detailed_image(width: usize, height: usize) -> GreyImage {
+        GreyImage::from_fn(width, height, |column, row| {
+            let noise = ((column * 7919 + row * 104_729) % 509) as f32 / 9.0;
+            match (column / 23 + row / 17) % 4 {
+                0 => 90.0,
+                1 => 210.0 - noise / 7.0,
+                2 => 30.0 + noise,
+                _ => 60.0 + textured_value(column as f32, row as f32, 9.0, 3) * 100.0,
+            }
+        })
+    }
+
+    #[test]
+    fn corners_scored_row_by_row_are_those_of_the_whole_picture_to_the_bit() {
+        for (width, height) in [(160, 97), (97, 160), (49, 42), (41, 48), (34, 33)] {
+            let image = detailed_image(width, height);
+            let expected = scores_from_whole_pictures(&image);
+            let mut scored_rows = 0;
+            for_each_row_of_corner_scores(&image, |row, scores| {
+                assert_eq!(row, scored_rows);
+                let bits = |scores: &[f32]| scores.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+                assert_eq!(
+                    bits(scores),
+                    bits(&expected[row]),
+                    "{width} × {height}, row {row}"
+                );
+                scored_rows += 1;
+            });
+            assert_eq!(scored_rows, expected.len());
+        }
+        for_each_row_of_corner_scores(&detailed_image(32, 60), |_, _| {
+            panic!("nothing is inside the border");
+        });
+    }
+
+    #[test]
+    fn each_cell_gives_the_first_of_its_best_pixels() {
+        for (width, height) in [(160, 97), (97, 160), (48, 42), (47, 60)] {
+            let image = detailed_image(width, height);
+            let points = points_worth_following(&image);
+            let (columns_of_cells, rows_of_cells) = if width >= height { (16, 9) } else { (9, 16) };
+            let scores = scores_from_whole_pictures(&image);
+            let (scored_width, scored_height) = (scores[0].len(), scores.len());
+            if scored_width < columns_of_cells || scored_height < rows_of_cells {
+                assert!(points.is_empty());
+                continue;
+            }
+            let mut best_of_each_cell = Vec::new();
+            for cell in 0..columns_of_cells * rows_of_cells {
+                let (cell_row, cell_column) = (cell / columns_of_cells, cell % columns_of_cells);
+                let part = |index: usize, side: usize, count: usize| {
+                    index * side / count..(index + 1) * side / count
+                };
+                let mut best = (f32::MIN, 0, 0);
+                for row in part(cell_row, scored_height, rows_of_cells) {
+                    let columns = part(cell_column, scored_width, columns_of_cells);
+                    let first_column = columns.start;
+                    for (offset, &score) in scores[row][columns].iter().enumerate() {
+                        if score > best.0 {
+                            best = (score, first_column + offset, row);
+                        }
+                    }
+                }
+                best_of_each_cell.push(best);
+            }
+            let best_score = best_of_each_cell
+                .iter()
+                .map(|best| best.0)
+                .fold(0.0, f32::max);
+            let minimum_score = (0.5 * 49.0_f32).max(0.001 * best_score);
+            let expected: Vec<Point> = best_of_each_cell
+                .into_iter()
+                .filter(|best| best.0 >= minimum_score)
+                .map(|(_, column, row)| Point {
+                    x: (16 + column) as f32 + 0.5,
+                    y: (16 + row) as f32 + 0.5,
+                })
+                .collect();
+            assert_eq!(points, expected, "{width} × {height}");
+            assert!(!points.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_histogram_counts_every_pixel_once() {
+        // Out of range values too, and a number of pixels that is not a multiple
+        // of those counted together.
+        let image = GreyImage::from_fn(13, 11, |column, row| {
+            [-3.0, 0.0, 7.99, 8.0, 254.9, 255.0, 300.0, f32::NAN][(column + row) % 8]
+        });
+        let mut expected = [0_u32; HISTOGRAM_BIN_COUNT];
+        for value in image.values() {
+            expected[((value.max(0.0) / 8.0) as usize).min(31)] += 1;
+        }
+        let histogram = BrightnessHistogram::of(&image);
+        assert_eq!(histogram.counts, expected);
+        assert_eq!(histogram.pixel_count, 143);
+    }
+
+    #[test]
+    fn frames_made_ready_and_followed_in_parts_give_the_same_motions() {
+        let frame_at = |index: usize| {
+            GreyImage::from_fn(320, 200, |column, row| {
+                let (x, y) = (
+                    column as f32 + 1.7 * index as f32,
+                    row as f32 - 0.6 * index as f32,
+                );
+                // A cut in the middle.
+                let brightness = if index < 4 { 20.0 } else { 150.0 };
+                brightness + 90.0 * textured_value(x, y, 12.0, 5)
+            })
+        };
+        let mut whole = CameraMotionEstimator::new();
+        let mut in_parts = CameraMotionEstimator::new();
+        let mut spent_frames = Vec::new();
+        for index in 0..8 {
+            let mut frame: CameraMotionFrame = spent_frames.pop().unwrap_or_default();
+            frame
+                .refill(|image| {
+                    *image = frame_at(index);
+                    Ok::<(), ()>(())
+                })
+                .unwrap();
+            let motion = in_parts
+                .push_prepared_frame(frame, |points| {
+                    // More parts than a phone or a computer would use.
+                    let parts = points.split(5);
+                    assert_eq!(parts.len(), 5);
+                    parts.iter().flat_map(PointsToFollow::follow).collect()
+                })
+                .unwrap();
+            assert_eq!(motion, whole.push_frame(frame_at(index)).unwrap());
+            assert_eq!(motion.is_some(), index != 0 && index != 4, "frame {index}");
+            // Once a frame is compared with the one before, that one is given back.
+            let spent = in_parts.take_spent_frame();
+            assert_eq!(spent.is_some(), index >= 1, "frame {index}");
+            assert!(in_parts.take_spent_frame().is_none(), "taken once");
+            spent_frames.extend(spent);
+        }
+    }
+
+    #[test]
+    fn frames_of_another_size_or_without_pixels_are_refused() {
+        let mut estimator = CameraMotionEstimator::new();
+        estimator.push_frame(textured_image(160, 90)).unwrap();
+        let refused = estimator.push_frame(textured_image(90, 160));
+        assert!(matches!(
+            refused,
+            Err(CameraMotionError::FrameSizeChanged {
+                expected_width: 160,
+                ..
+            })
+        ));
+        // A frame never filled shows nothing: refused too, not a panic.
+        let empty =
+            estimator.push_prepared_frame(CameraMotionFrame::default(), |points| points.follow());
+        assert!(empty.is_err());
     }
 
     #[test]

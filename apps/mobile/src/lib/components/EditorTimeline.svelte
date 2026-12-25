@@ -26,8 +26,9 @@
   0141): the selected sound follows a finger along its lane and its handles
   trim it, without moving anything else. A long press on a main-track clip
   turns the track into a row of blocks, one per clip, and the pressed one
-  follows the finger to its new place. The speaker at the left mutes every
-  track that plays sound, and goes with the first clip as the timeline slides.
+  follows the finger to its new place. The speaker at the left silences the
+  main track's videos, the music playing on, and goes with the first clip as
+  the timeline slides.
   With no sound yet, the lane under the main track offers to add one; the plus
   over the main track's right end adds videos and photos.
 
@@ -55,13 +56,14 @@
   import { rangeOnClipBox, unsureRangesOfClip } from "$desktop/blur/unsureMoments";
   import { beatMarksOf } from "$desktop/sound/beatMarks";
   import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
+  import { cutsOf } from "$desktop/transitions/cuts";
 
   import { getThumbnail, getWaveform } from "../api/editorBackend";
   import { swallowClickAfterLift } from "../gestures/ghostClick";
   import { EdgeMagnet, type MovedEdges } from "../gestures/edgeMagnet";
   import { hapticGrab, hapticTick } from "../gestures/haptics";
   import { PICTURE_VALUES, SOUND_VALUES, keyframeOffsetsOfValues } from "../state/keyframeTool.svelte";
-  import { cutUnderFinger, cutsOf, markedCutsOf, passesCut } from "../editing/cutMarks";
+  import { cutUnderFinger, markedCutsOf, passesCut } from "../editing/cutMarks";
   import {
     AUDIO_LANE_STEP,
     audioStartAfterMove,
@@ -109,6 +111,7 @@
   } from "../editing/titleLanes";
   import { thumbnailTilesOf, tileWidthFor } from "../editing/thumbnailTiles";
   import { waveformBarsOf } from "../editing/waveformBars";
+  import { visibleClipsOf } from "../editing/visibleClips";
   import { WaveformCache } from "../editing/waveformCache";
   import {
     edgeUnderFinger,
@@ -147,7 +150,7 @@
   const BEAT_SCALE_TICKS = 705_600_000;
   /** Half a keyframe's diamond, in CSS pixels. */
   const KEYFRAME_MARK_RADIUS = 6;
-  /** The mute-all speaker's size, in CSS pixels (a thumb's target). */
+  /** The size of the videos' speaker, in CSS pixels (a thumb's target). */
   const SPEAKER_SIZE = 44;
 
   interface Props {
@@ -232,8 +235,8 @@
   const titleTracks = $derived(view ? titleTracksOf(view) : []);
   const overlayTracks = $derived(view ? overlayTracksOf(view) : []);
   const audioTracks = $derived(view ? audioTracksOf(view) : []);
-  /** Whether a track plays sound: the speaker that mutes them all is shown then. */
-  const hasSoundTracks = $derived(view?.tracks.some((track) => track.hasSound) ?? false);
+  /** What the videos' speaker shows; without a sound of theirs there is no speaker. */
+  const videosSound = $derived(editorSession.videosSound);
   /** Whether the lane under the main track offers a sound: none was added yet. */
   const offersSound = $derived(audioTracks.length === 0 && (view?.durationTicks ?? 0) > 0);
   /** The sound lanes, the one that offers a sound included. */
@@ -364,7 +367,56 @@
     landed: number | null;
   }
 
+  /** The theme's values read so far: it never changes (decision record 0145), and asking the page takes longer than drawing a clip. */
+  const themeValues = new Map<string, string>();
+
+  /** The theme's value `name`, for example a colour. */
+  function themeValue(name: string): string {
+    const known = themeValues.get(name);
+    if (known !== undefined || !canvas) {
+      return known ?? "";
+    }
+    const value = getComputedStyle(canvas).getPropertyValue(name).trim();
+    if (value !== "") {
+      themeValues.set(name, value);
+    }
+    return value;
+  }
+
+  /** Draws the timeline, on a canvas as large as its place on the screen. */
   function draw(
+    playheadTicks: number,
+    zoom: number,
+    width: number,
+    height: number,
+    selectedClipId: number | null,
+    changing: Changing,
+  ): void {
+    const context = canvas?.getContext("2d");
+    if (!canvas || !context || width === 0 || height === 0) {
+      return;
+    }
+    const ratio = window.devicePixelRatio;
+    const [pixelWidth, pixelHeight] = [Math.round(width * ratio), Math.round(height * ratio)];
+    // Only when its size changed: a canvas given a size gets new memory, at each frame of a slide otherwise.
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+    }
+    // What a drawing leaves behind (its font, its line ends) is not for the next one.
+    context.save();
+    context.clearRect(0, 0, pixelWidth, pixelHeight);
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    try {
+      drawTimeline(context, playheadTicks, zoom, width, height, selectedClipId, changing);
+    } finally {
+      context.restore();
+    }
+  }
+
+  /** Draws the timeline on an empty `context`, in CSS pixels. */
+  function drawTimeline(
+    context: CanvasRenderingContext2D,
     playheadTicks: number,
     zoom: number,
     width: number,
@@ -372,17 +424,7 @@
     selectedClipId: number | null,
     { trimmed, cueTrimmed, titleChanged, audioDragged, reordered, landed }: Changing,
   ): void {
-    const context = canvas?.getContext("2d");
-    if (!canvas || !context || width === 0 || height === 0) {
-      return;
-    }
-    const ratio = window.devicePixelRatio;
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(height * ratio);
-    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    const styles = getComputedStyle(canvas);
-    const color = (name: string) => styles.getPropertyValue(name).trim();
-    context.clearRect(0, 0, width, height);
+    const color = themeValue;
     const where: TimelinePlace = { centerX: width / 2, playheadTicks, pixelsPerSecond: zoom };
     const track = view ? mainTrackOf(view) : null;
     const layout = timelineLanesOf(subtitleTracks.length, height, heightAboveSubtitles(), BOTTOM_MARGIN, audioLaneCount);
@@ -929,7 +971,8 @@
     cueTrimmed: typeof cueTrim,
     color: (name: string) => string,
   ): void {
-    for (const cue of cues) {
+    // A cue under a finger may be seen where it was not: then none is left out.
+    for (const cue of cueTrimmed ? cues : visibleClipsOf(cues, where, width)) {
       const times =
         cueTrimmed && cueTrimmed.clipId === cue.id
           ? cueTrimmed.times
@@ -1555,8 +1598,8 @@
       return;
     }
     if (lane?.kind === "audio" && offersSound) {
-      if (ticks >= 0 && ticks < view.durationTicks && !editorSession.isBusy) {
-        void editorSession.addMusic();
+      if (ticks >= 0 && ticks < view.durationTicks) {
+        editorSession.soundFinder.open();
       } else {
         editorSession.select(null);
       }
@@ -1659,17 +1702,17 @@
     onpointerup={liftFinger}
     onpointercancel={liftFinger}
   ></canvas>
-  {#if hasSoundTracks && !reorder && speakerLeft > -SPEAKER_SIZE}
+  {#if videosSound !== null && !reorder && speakerLeft > -SPEAKER_SIZE}
     <button
       class="speaker"
       type="button"
       style:top={`${middleOfMainLane}px`}
       style:left={`${speakerLeft}px`}
-      aria-pressed={editorSession.isAllMuted}
-      aria-label={translate(editorSession.isAllMuted ? "editor.soundOn" : "editor.muteAll")}
-      onclick={() => editorSession.setAllMuted(!editorSession.isAllMuted)}
+      class:silenced={videosSound === "silenced"}
+      aria-label={translate(videosSound === "silenced" ? "editor.turnSoundBackOn" : "editor.silenceVideos")}
+      onclick={() => void editorSession.toggleVideosSound()}
     >
-      <Icon name={editorSession.isAllMuted ? "volumeOff" : "volume"} size={20} />
+      <Icon name={videosSound === "silenced" ? "volumeOff" : "volume"} size={20} />
     </button>
   {/if}
   {#if view && !reorder && !editorSession.isPlaying}
@@ -1721,7 +1764,7 @@
     color: var(--color-text);
   }
 
-  .speaker[aria-pressed="true"] {
+  .speaker.silenced {
     background: var(--color-chosen);
     color: var(--color-on-chosen);
   }

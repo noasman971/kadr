@@ -18,7 +18,7 @@ use std::hint::black_box;
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use kadr_vision::synthetic_scenes::{SceneFrame, SceneObject};
-use kadr_vision::{GreyImage, Region, RegionTracker, shrink_factor_for_tracking};
+use kadr_vision::{GreyImage, Region, RegionTracker, TrackingFrame, shrink_factor_for_tracking};
 
 const WIDTH: usize = 640;
 const HEIGHT: usize = 360;
@@ -86,6 +86,28 @@ fn benchmark_following(criterion: &mut Criterion) {
             |(mut tracker, frames)| {
                 for frame in frames {
                     black_box(tracker.track(frame).unwrap());
+                }
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    // What is left to the tracker's thread when another one makes the frames ready.
+    let prepared_frames: Vec<TrackingFrame> = frames[1..]
+        .iter()
+        .cloned()
+        .map(TrackingFrame::new)
+        .collect();
+    group.bench_function("follow_visible_region_in_prepared_frames", |bencher| {
+        bencher.iter_batched(
+            || {
+                (
+                    RegionTracker::start(frames[0].clone(), selection).unwrap(),
+                    prepared_frames.clone(),
+                )
+            },
+            |(mut tracker, frames)| {
+                for frame in frames {
+                    black_box(tracker.track_prepared(frame).unwrap());
                 }
             },
             BatchSize::LargeInput,

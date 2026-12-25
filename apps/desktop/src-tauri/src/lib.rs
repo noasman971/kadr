@@ -55,9 +55,9 @@ use tauri::{Emitter, Manager, RunEvent};
 use crate::app_state::AppState;
 use crate::commands::{
     beat_commands, blur_commands, claude_commands, editing_commands, export_commands,
-    loudness_commands, picture_and_sound_commands, project_commands, proxy_commands,
-    silence_commands, sound_search_commands, speech_commands, stabilization_commands,
-    title_style_commands,
+    loudness_commands, picture_and_sound_commands, placing_commands, project_commands,
+    proxy_commands, silence_commands, sound_search_commands, speech_commands,
+    stabilization_commands, title_style_commands,
 };
 
 /// Name of the folder, in the user's documents, where new projects are created.
@@ -139,6 +139,7 @@ pub fn run() -> Result<(), tauri::Error> {
             picture_and_sound_commands::get_look_tiles,
             picture_and_sound_commands::get_waveform,
             picture_and_sound_commands::get_timeline_sound,
+            picture_and_sound_commands::prepare_timeline_sound,
             picture_and_sound_commands::pick_clip_color,
             export_commands::get_export_formats,
             export_commands::start_export,
@@ -146,6 +147,7 @@ pub fn run() -> Result<(), tauri::Error> {
             export_commands::reveal_exported_file,
             export_commands::open_exported_file,
             blur_commands::get_clip_overlay,
+            placing_commands::get_title_overlay,
             blur_commands::start_region_tracking,
             blur_commands::cancel_region_tracking,
             stabilization_commands::start_clip_stabilization,

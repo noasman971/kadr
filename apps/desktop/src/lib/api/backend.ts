@@ -30,6 +30,7 @@ import type {
   ImportResponse,
   LoudnessReport,
   NormalizeLoudnessResponse,
+  PreviewFrameKind,
   ProjectFormatChoice,
   ProjectSoundCredits,
   ProjectView,
@@ -49,6 +50,7 @@ import type {
   StabilizationEvent,
   TextLibraryView,
   TextTileRequest,
+  TitleOverlay,
   TitleStylesView,
   TrackingEvent,
   TranscribedSubtitles,
@@ -134,21 +136,26 @@ export const backend = {
   fontFaces: (family: string) => invoke<FontFacesView>("font_faces", { family }),
 
   /**
-   * The preview frame at `timeTicks`. A playback frame (`forPlayback`) waits
-   * behind the frames asked before it; any other replaces every frame still
-   * waiting, which is answered "superseded" (decision record 0131).
+   * The preview frame at `timeTicks`. A playback frame waits behind the frames
+   * asked before it; any other replaces every frame still waiting, which is
+   * answered "superseded" (decision record 0131). A quick still frame may show a
+   * video without a proxy a little earlier than `timeTicks`, much sooner (decision
+   * record 0077). With `trial`, it shows what that edit would make of the project
+   * (decision record 0159).
    */
   async renderPreviewFrame(
     timeTicks: number,
     maxWidth: number,
     maxHeight: number,
-    forPlayback = false,
+    kind: PreviewFrameKind,
+    trial: EditRequest | null = null,
   ): Promise<YuvFrame> {
     const buffer = await invoke<ArrayBuffer>("render_preview_frame", {
       timeTicks: Math.max(0, Math.round(timeTicks)),
       maxWidth: Math.round(maxWidth),
       maxHeight: Math.round(maxHeight),
-      forPlayback,
+      kind,
+      trial,
     });
     return decodeYuvFrame(buffer);
   },
@@ -337,6 +344,10 @@ export const backend = {
   getClipOverlay: (clipId: number, timeTicks: number) =>
     invoke<ClipOverlay | null>("get_clip_overlay", { clipId, timeTicks: Math.max(0, Math.round(timeTicks)) }),
 
+  /** Where a title's box is on the canvas at `timeTicks`; `null` when it does not show then. */
+  getTitleOverlay: (clipId: number, timeTicks: number) =>
+    invoke<TitleOverlay | null>("get_title_overlay", { clipId, timeTicks: Math.max(0, Math.round(timeTicks)) }),
+
   /**
    * Follows `region` (source pixels) through the clip, for a new blur, or to correct
    * blur `effectId`; `onEvent` receives the progress, then the result. Like
@@ -400,4 +411,13 @@ export const backend = {
     });
     return decodeSound(buffer);
   },
+  /**
+   * Has the back end make ready the sound `getTimelineSound` would give, without
+   * waiting for it. The next call to either stops it.
+   */
+  prepareTimelineSound: (firstSample: number, sampleCount: number) =>
+    invoke<void>("prepare_timeline_sound", {
+      firstSample: Math.max(0, Math.floor(firstSample)),
+      sampleCount: Math.max(0, Math.floor(sampleCount)),
+    }),
 };

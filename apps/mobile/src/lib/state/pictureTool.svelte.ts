@@ -30,6 +30,7 @@ import type {
 import { LookTileLoader, lookTilesWanted } from "$desktop/color/lookTiles";
 import { NO_LOOK, chosenTileOf, copiedMessageKey, hasOtherClipsToChange, type LookTileId } from "$desktop/color/readyLooks";
 import type { RgbaPicture } from "$desktop/api/binaryMessages";
+import { changedValues, pictureValuesAt } from "$desktop/preview/pictureGestures";
 
 import * as backend from "../api/editorBackend";
 import { momentComingOnto } from "../editing/clipMoments";
@@ -37,7 +38,6 @@ import { clipOfView } from "../editing/cutMarks";
 import { frameRateOf } from "../editing/mainTrack";
 import { overlayOf } from "../editing/overlayLanes";
 import { cropChanges } from "../editing/pictureSettings";
-import { changedValues, pictureValuesAt } from "../gestures/pictureGestures";
 import { describeEditorFailure, translate, translateDesktopText } from "../i18n/translate";
 
 /** What the tool needs of the editor. */

@@ -47,6 +47,8 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0073](0073-a-phone-reads-large-videos-small.md) | A phone reads large videos small, and few at once | Accepted |
 | [0074](0074-a-phones-gpu-reads-large-videos.md) | A phone's GPU reads large videos, and its proxies have a keyframe every 8 frames | Accepted |
 | [0076](0076-edits-answered-at-once.md) | Edits answered at once: the project saved just after the answer, its view built in one pass, unchanged clips kept, clips off the screen not drawn, missing files looked for in the background | Accepted |
+| [0077](0077-nothing-is-made-twice.md) | Nothing is made twice: sound levels kept for the silence searches, thumbnails and waveforms kept on disk, cached proxies used while another is made, the first sound ready before Play, a quick picture while the playhead is dragged | Accepted |
+| [0079](0079-analyses-made-ready-ahead-on-other-threads.md) | The analyses prepare their frames ahead on a few threads of their own, read backwards in long chunks, and leave the preview its share of the processor | Accepted |
 | [0080](0080-export-resolutions-keep-the-shape-to-the-pixel.md) | Export resolutions (480p to 4K) keep the project's shape to the pixel: even sides, and a size within one pixel of the shape counts as the same shape | Accepted |
 | [0085](0085-sound-fades-on-clip-edges.md) | Sound fades: two lengths stored on the clip, multiplying its volume | Accepted |
 | [0086](0086-loudness-normalisation.md) | Loudness: EBU R128 measured in Rust, normalising scales each clip's volume | Accepted |
@@ -72,6 +74,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0116](0116-playing-clips-backwards.md) | Playing clips backwards: a direction on the clip, frames read in forward windows with a bounded cache, handles flipped | Accepted |
 | [0125](0125-whisper-cpp-built-for-android-with-the-ndk.md) | Speech recognition on Android: whisper.cpp built with the NDK through a CMake toolchain file of Kadr's, for ARMv8.2 phones with the dot product, the C++ runtime shipped beside it | Accepted |
 | [0126](0126-mp3-with-lame-compiled-into-kadr-on-android.md) | MP3 on Android with LAME compiled into Kadr (`mp3lame-encoder`): 256 kbit/s, joint stereo, an Info tag for the exact length | Accepted |
+| [0127](0127-the-phone-waits-less.md) | The phone waits less: the sound output awake for a moment after a pause, a touch timeline that only looks at what is on screen, whole rows written to the encoders, and a log line saying where each export's time goes | Accepted |
 | [0130](0130-blur-boxes-placed-by-hand-and-stretches-without-blur.md) | Tracked blurs: boxes placed by hand pin the tracked path (shifted towards them between pins), and stretches without blur chosen by the user; format 13 | Accepted |
 | [0131](0131-preview-playback-asks-frames-ahead.md) | The desktop preview asks playback frames about 200 ms ahead and draws each when the playhead reaches it; the preview thread keeps playback frames in order, a still frame replaces them | Accepted |
 | [0146](0146-several-videos-and-a-quick-opening.md) | The phone's photo picker takes several videos and photos; proxies made from a queue, slower while the preview is in use; thumbnails from the nearest keyframe before | Accepted |
@@ -82,6 +85,8 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0155](0155-letter-animations-templates-and-fonts.md) | Titles animated letter by letter in a pose drawn into their picture, loops, text templates as plain data, and 34 bundled font families; format 15 | Accepted |
 | [0156](0156-music-and-sound-search.md) | Music and sound effects searched from the device on public sites that need no key or account, in a crate of its own; the effects' names ship with Kadr, and each sound keeps its credit in a file beside it, so the project format does not change | Accepted |
 | [0157](0157-overlays-on-the-phone.md) | Overlays on the phone: ordinary clips on tracks above the main one, with their own lanes | Accepted |
+| [0158](0158-ready-looks.md) | Ready-made looks, computed by Kadr, seen on the user's own picture | Accepted |
+| [0159](0159-placing-in-the-preview.md) | Moving, resizing and turning with the mouse in the computer's preview: the geometry shared with the phone, the gestures not, the picture drawn as the edit would leave it, what lines up is the clip's own place, one edit when the button is let go | Accepted |
 
 ## Template
 

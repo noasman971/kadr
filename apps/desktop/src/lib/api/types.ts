@@ -72,6 +72,12 @@ export type ProxyState =
   | { state: "stopped" }
   | { state: "failed"; details: string };
 
+/**
+ * What a preview frame is for (`media_workers.rs`): the frame under the playhead, a
+ * quick picture near it while it is dragged, or one of playback's next frames.
+ */
+export type PreviewFrameKind = "still" | "quickStill" | "playback";
+
 /** The `proxy-changed` event: one video's proxy, `null` when it has none. */
 export interface ProxyStatus {
   /** The video, as `MediaView.filePath` names it. */
@@ -330,6 +336,8 @@ export interface TitleOverlay {
   pictureHeight: number;
   /** Picture pixels to canvas pixels, in SVG's `matrix(a, b, c, d, e, f)` order. */
   pictureToCanvas: [number, number, number, number, number, number];
+  /** Left, top, right, bottom on the canvas of its own place, without its animation. */
+  restingBounds: [number, number, number, number];
 }
 
 /** What the preview draws on top of a clip at one moment (`blur_overlay.rs`). */
@@ -342,6 +350,8 @@ export interface ClipOverlay {
   sourceToCanvas: [number, number, number, number, number, number];
   /** Left, top, right, bottom of the visible part of the source. */
   visibleSource: [number, number, number, number];
+  /** Left, top, right, bottom on the canvas of its own place, without a transition's motion nor a stabilisation's. */
+  restingBounds: [number, number, number, number];
   /** The shortest side a box may have to be followed, in source pixels. */
   minimumRegionSide: number;
   blurBoxes: BlurBoxView[];

@@ -28,7 +28,8 @@ use kadr_media::test_patterns::{
 use kadr_media::{
     AudioBuffer, AudioSegmentRequest, EncodingSpeed, ExportSinkSettings, MediaBackend,
     MediaCodecBackend, MediaError, SoundExportSinkSettings, SoundFileFormat, VideoCodec,
-    VideoEncoderPreference, VideoFrame, VideoQuality, YuvColorSpace, YuvPicture,
+    VideoEncoderPreference, VideoFrame, VideoProxySettings, VideoQuality, YuvColorSpace,
+    YuvPicture,
 };
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -854,6 +855,152 @@ fn decoding_speed_at_1080p() {
         per_second(encoding_time),
         per_second(decoding_time)
     );
+}
+
+/// Pictures with some detail, a different one each time, made before the clock starts.
+fn detailed_pictures(width: u32, height: u32) -> Vec<VideoFrame> {
+    let mut noise = 0x2545_F491_u32;
+    let mut plane = |samples: usize, columns: usize, picture: usize| -> Vec<u8> {
+        (0..samples)
+            .map(|index| {
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let (row, column) = (index / columns, index % columns);
+                (40 + (row + column * 2 + picture * 12) % 160 + (noise % 12) as usize) as u8
+            })
+            .collect()
+    };
+    let (columns, rows) = (width as usize, height as usize);
+    (0..8)
+        .map(|picture| {
+            VideoFrame::Yuv420(
+                YuvPicture::from_planes(
+                    width,
+                    height,
+                    plane(columns * rows, columns, picture),
+                    plane(columns * rows / 4, columns / 2, picture),
+                    plane(columns * rows / 4, columns / 2, picture + 3),
+                    YuvColorSpace::BT709_LIMITED,
+                )
+                .unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// A number that changes with any byte of `bytes` (FNV-1a), after `so_far`.
+fn fingerprint(so_far: u64, bytes: impl IntoIterator<Item = u8>) -> u64 {
+    bytes.into_iter().fold(so_far, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
+    })
+}
+
+/// Every picture of `file`, then its sound, as one number.
+fn fingerprint_of_file(file: &Path, frame_count: u64, has_sound: bool) -> u64 {
+    let backend = MediaCodecBackend::new();
+    let mut source = backend.open_video_source(file).unwrap();
+    let mut hash = 0xCBF2_9CE4_8422_2325;
+    for frame_index in 0..frame_count {
+        let frame = source
+            .frame_at(FrameRate::FPS_30.timestamp_of_frame(frame_index))
+            .unwrap();
+        let picture = frame.to_yuv420(YuvColorSpace::BT709_LIMITED);
+        for plane in [picture.y_plane(), picture.u_plane(), picture.v_plane()] {
+            hash = fingerprint(hash, plane.iter().copied());
+        }
+    }
+    if has_sound {
+        let end = FrameRate::FPS_30.timestamp_of_frame(frame_count);
+        let sound = backend
+            .decode_audio_segment(&AudioSegmentRequest {
+                file_path: file.to_path_buf(),
+                source_start: Timestamp::ZERO,
+                source_end: end,
+                speed: PlaybackSpeed::NORMAL,
+                output_sample_rate_in_hertz: SAMPLE_RATE,
+                output_samples_per_channel: (frame_count * u64::from(SAMPLE_RATE) / 30) as usize,
+            })
+            .unwrap();
+        let samples = sound.interleaved_samples().iter();
+        hash = fingerprint(hash, samples.flat_map(|sample| sample.to_le_bytes()));
+    }
+    hash
+}
+
+/// A measurement, not a check: how long a video with sound takes to be written, then
+/// its proxy to be made, and what is in them (as one number each), to compare two
+/// versions of Kadr. At 1080p an encoder without its own chip has no time to rest; at
+/// 360p it waits for pictures, as a phone's does. Run it with
+/// `scripts/run-android-tests.ps1 -Release -TestArguments writing_speed, --ignored, --nocapture`.
+#[test]
+#[ignore = "a measurement: run it on request"]
+fn writing_speed() {
+    let directory = tempfile::tempdir().unwrap();
+    // The line of each file says where its time went.
+    MediaCodecBackend::new().report_opened_videos_to(|line| println!("{line}"));
+    for (width, height, proxy_width, proxy_height, seconds) in
+        [(1920, 1080, 1280, 720, 4), (640, 360, 320, 180, 20)]
+    {
+        let video_path = directory.path().join("writing.mp4");
+        let proxy_path = directory.path().join("proxy.mp4");
+        let writing = time_to_write(&video_path, width, height, seconds);
+        let started = std::time::Instant::now();
+        MediaCodecBackend::new()
+            .make_video_proxy(
+                &VideoProxySettings {
+                    source_path: video_path.clone(),
+                    output_path: proxy_path.clone(),
+                    picture_size: PictureSize {
+                        width_in_pixels: proxy_width,
+                        height_in_pixels: proxy_height,
+                    },
+                    frames_per_keyframe: 8,
+                },
+                &mut |_| std::ops::ControlFlow::Continue(()),
+            )
+            .unwrap();
+        let making_a_proxy = started.elapsed();
+        let frame_count = u64::from(seconds) * 30;
+        println!(
+            "MEASURE {width}x{height}: written in {:.0} ms, proxy made in {:.0} ms, video \
+             {:016x}, proxy {:016x}",
+            writing.as_secs_f64() * 1_000.0,
+            making_a_proxy.as_secs_f64() * 1_000.0,
+            fingerprint_of_file(&video_path, frame_count, true),
+            fingerprint_of_file(&proxy_path, frame_count, false),
+        );
+    }
+}
+
+/// Writes `seconds` of pictures and sound to `video_path` with the phone's encoder, and
+/// says how long that took.
+fn time_to_write(video_path: &Path, width: u32, height: u32, seconds: u32) -> std::time::Duration {
+    let pictures = detailed_pictures(width, height);
+    let duration = TimeSpan::from_whole_seconds(u64::from(seconds));
+    let sound = beeps_every_second(duration).render(SAMPLE_RATE, duration);
+    let started = std::time::Instant::now();
+    let mut sink = MediaCodecBackend::new()
+        .create_export_sink(&ExportSinkSettings {
+            output_path: video_path.to_path_buf(),
+            width_in_pixels: width,
+            height_in_pixels: height,
+            frame_rate: FrameRate::FPS_30,
+            audio_sample_rate_in_hertz: SAMPLE_RATE,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
+            video_encoder_preference: VideoEncoderPreference::HardwareFirst,
+            encoding_speed: EncodingSpeed::Balanced,
+        })
+        .unwrap();
+    let pieces = sound.interleaved_samples().chunks(2 * 1_600);
+    for (picture, piece) in pictures.iter().cycle().zip(pieces) {
+        sink.write_video_frame(picture).unwrap();
+        let piece = AudioBuffer::from_interleaved_stereo(SAMPLE_RATE, piece.to_vec());
+        sink.write_audio(&piece).unwrap();
+    }
+    sink.finish().unwrap();
+    started.elapsed()
 }
 
 #[test]

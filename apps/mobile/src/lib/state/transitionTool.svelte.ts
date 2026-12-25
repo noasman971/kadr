@@ -21,9 +21,10 @@ import type {
   TransitionKind,
   TransitionView,
 } from "$desktop/api/types";
+import { cutsOf, stretchOfTransition } from "$desktop/transitions/cuts";
 import { transitionAtEdge } from "$desktop/transitions/transitions";
 
-import { clipOfView, cutsOf, stretchOfTransition } from "../editing/cutMarks";
+import { clipOfView } from "../editing/cutMarks";
 import { frameRateOf } from "../editing/mainTrack";
 import { durationStepsOf } from "../editing/transitionDurations";
 import { translate } from "../i18n/translate";

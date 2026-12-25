@@ -6,6 +6,7 @@
   used most first, after the way back to the tools of the whole project.
 -->
 <script lang="ts">
+  import { outlastsTheVideo } from "$desktop/sounds/endWithVideo";
   import type { IconName } from "$desktop/ui/icons";
 
   import Icon from "./Icon.svelte";
@@ -65,7 +66,7 @@
     const pictureClipId = hasEditablePicture(clip) ? clip.id : undefined;
     return [
       split,
-      { icon: "music", label: "editor.music", isOff: !view || editorSession.isBusy, run: () => void editorSession.addMusic() },
+      { icon: "music", label: "editor.music", isOff: !view, run: () => editorSession.soundFinder.open() },
       { icon: "layers", label: "overlay.add", isOff: !view || editorSession.isBusy, run: () => void editorSession.addOverlay() },
       { icon: "type", label: "editor.text", isOff: !view, run: () => editorSession.title.openNewTitle() },
       { icon: "captions", label: "editor.subtitles", isOff: isEmpty, run: () => void editorSession.openSubtitles() },
@@ -182,6 +183,12 @@
       { icon: "volume", label: "editor.sound", run: () => editorSession.settings.open("sound", clip.id) },
       { icon: "gauge", label: "editor.speed", isOff: !hasSpeedSettings(clip), run: () => editorSession.settings.open("speed", clip.id) },
       ...curve,
+      {
+        icon: "skipForward",
+        label: "editor.endWithVideo",
+        isOff: !view || !outlastsTheVideo(view, clip),
+        run: () => void editorSession.edit({ type: "fitSoundToVideo", clipId: clip.id }),
+      },
       remove,
     ];
   });
