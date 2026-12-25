@@ -444,8 +444,9 @@ fn write_mp2_sound(path: &Path, sound: &AudioBuffer, is_damaged: impl Fn(usize) 
         let mut frame = ffmpeg::frame::Audio::new(format, samples_per_frame, layout);
         frame.set_rate(sample_rate);
         frame.set_pts(Some((index * samples_per_frame) as i64));
-        for (bytes, sample) in frame.data_mut(0).chunks_exact_mut(2).zip(samples) {
-            bytes.copy_from_slice(&((sample * 32_767.0) as i16).to_ne_bytes());
+        let (stored_samples, _) = frame.data_mut(0).as_chunks_mut::<2>();
+        for (stored, sample) in stored_samples.iter_mut().zip(samples) {
+            *stored = ((sample * 32_767.0) as i16).to_ne_bytes();
         }
         encoder.send_frame(&frame).unwrap();
         write_ready_packets(&mut encoder);
