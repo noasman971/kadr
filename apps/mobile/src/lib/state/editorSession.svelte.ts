@@ -11,6 +11,7 @@
 
 import {
   isCommandError,
+  type ClipView,
   type EditNotice,
   type EditRequest,
   type EditResponse,
@@ -60,7 +61,18 @@ import {
   type AudioClipOnTrack,
   type ClipTimes,
 } from "../editing/audioLanes";
+import { momentComingOnto } from "../editing/clipMoments";
+import { clipOfView } from "../editing/cutMarks";
 import { reorderRequestOf } from "../editing/mainTrackOrder";
+import {
+  hasMainPicture,
+  moveOnTopRequestOf,
+  moveToVideoRequestOf,
+  overlayOf,
+  overlayPlacementAt,
+  removeOverlayRequestOf,
+  type OverlayOnTrack,
+} from "../editing/overlayLanes";
 import {
   cueOf,
   cueTextRequestOf,
@@ -338,6 +350,12 @@ export class EditorSession {
   get selectedTitle(): TitleOnTrack | null {
     const view = this.view;
     return view && this.selectedClipId !== null ? titleOf(view, this.selectedClipId) : null;
+  }
+
+  /** The selected overlay and its track, when a video or a photo over the main one is selected (decision record 0157). */
+  get selectedOverlay(): OverlayOnTrack | null {
+    const view = this.view;
+    return view && this.selectedClipId !== null ? overlayOf(view, this.selectedClipId) : null;
   }
 
   /** Whether *Split* can cut: the selected cue, when one is, at the playhead inside it; the main track's clip under the playhead otherwise. */
@@ -761,11 +779,21 @@ export class EditorSession {
     return this.play(endTicks);
   }
 
-  /** Selects a clip of the main track, a subtitle cue, a sound or a title (`null`: none); a title comes onto the preview. */
+  /** Selects a clip of the main track, a subtitle cue, a sound, a title or an overlay (`null`: none); the last two come onto the preview. */
   select(clipId: number | null): void {
     this.selectedClipId = clipId;
     if (this.selectedTitle) {
       this.title.showSelected();
+    } else if (this.selectedOverlay) {
+      this.showClip(this.selectedOverlay.clip);
+    }
+  }
+
+  /** Brings the playhead onto `clip`, when it is not on it. */
+  private showClip(clip: ClipView): void {
+    const moment = this.view ? momentComingOnto(clip, this.playheadTicks, frameRateOf(this.view)) : null;
+    if (moment !== null) {
+      this.seek(moment);
     }
   }
 
@@ -788,13 +816,15 @@ export class EditorSession {
   async deleteSelected(): Promise<void> {
     if (this.selectedClipId !== null) {
       const clipId = this.selectedClipId;
-      // Cues and titles leave their place empty; the main track closes up.
+      // Cues, titles and overlays leave their place empty; the main track closes up.
       const request =
         this.selectedCue || this.selectedTitle
           ? removeCueRequestOf(clipId)
           : this.selectedAudioClip
             ? audioDeleteRequestOf(clipId)
-            : deleteRequestOf(clipId);
+            : this.selectedOverlay
+              ? removeOverlayRequestOf(clipId)
+              : deleteRequestOf(clipId);
       this.selectedClipId = null;
       await this.edit(request);
     }
@@ -822,6 +852,46 @@ export class EditorSession {
       },
       musicPlacementAt,
     );
+  }
+
+  /**
+   * *Overlay* (decision record 0157): videos and photos chosen in the photo
+   * picker, laid over the main video from where the playhead was at the tap, at
+   * half its size, one after the other; the first one is selected.
+   */
+  async addOverlay(): Promise<void> {
+    if (!this.view) {
+      return;
+    }
+    if (!hasMainPicture(this.view)) {
+      this.notice = translate("overlay.addVideoFirst");
+      return;
+    }
+    await this.addPickedFiles(
+      (load) => backend.pickSeveral((progress) => this.followCopies(load, "files", progress)),
+      overlayPlacementAt,
+    );
+  }
+
+  /** *Move on top*: clip `clipId` of the main track goes over the others, which close up. */
+  async moveClipOnTop(clipId: number): Promise<void> {
+    await this.editShown((view) => moveOnTopRequestOf(view, clipId));
+    this.showIfStillSelected(clipId);
+  }
+
+  /** *Move to the video*: overlay `clipId` goes into the main track, at the cut nearest the playhead. */
+  async moveOverlayToVideo(clipId: number): Promise<void> {
+    const askedTicks = this.playheadTicks;
+    await this.editShown((view) => moveToVideoRequestOf(view, clipId, askedTicks));
+    this.showIfStillSelected(clipId);
+  }
+
+  /** The clip just moved elsewhere is shown, unless the user turned to something else meanwhile. */
+  private showIfStillSelected(clipId: number): void {
+    const clip = this.view && this.selectedClipId === clipId ? clipOfView(this.view, clipId) : undefined;
+    if (clip) {
+      this.showClip(clip);
+    }
   }
 
   /** Mutes every track that plays sound, or lets them all play again. */
@@ -1445,6 +1515,7 @@ export class EditorSession {
       !(track && clipOf(track, selected)) &&
       !cueOf(view, selected) &&
       !titleOf(view, selected) &&
+      !overlayOf(view, selected) &&
       !audioClipOf(view, selected)
     ) {
       this.selectedClipId = null;
@@ -1561,7 +1632,8 @@ export class EditorSession {
 
   /**
    * Adds copied files to the project of `openingIdentity`; selects a clip added
-   * alone, unless the user is working on the one selected.
+   * alone, or the first of several overlays, unless the user is working on the
+   * one selected.
    */
   private async placeFiles(
     picked: PickedFiles,
@@ -1573,12 +1645,17 @@ export class EditorSession {
       return;
     }
     try {
-      const added = await backend.addMediaFiles(picked.names, placementIn(view), openingIdentity);
+      const placement = placementIn(view);
+      const added = await backend.addMediaFiles(picked.names, placement, openingIdentity);
       this.acceptView(added.view);
       this.tellFilesLeftOut(added.leftOut, picked);
       const created = added.outcome.createdClipIds;
       if (created.length > 0 && !this.isWorkingOnClip) {
-        this.selectedClipId = created.length === 1 ? (created[0] ?? null) : null;
+        if (placement.kind === "overlay") {
+          this.select(created[0] ?? null);
+        } else {
+          this.selectedClipId = created.length === 1 ? (created[0] ?? null) : null;
+        }
       }
     } catch (error) {
       // Said even if the project is being left: these files are nowhere.
@@ -1644,6 +1721,11 @@ export class EditorSession {
     const title = this.selectedTitle;
     if (title) {
       return splitTitleRequestAt(title.title, this.playheadTicks, frameRateOf(view));
+    }
+    // An overlay cuts like a title: it alone, at the playhead, only when inside it.
+    const overlay = this.selectedOverlay;
+    if (overlay) {
+      return splitTitleRequestAt(overlay.clip, this.playheadTicks, frameRateOf(view));
     }
     // A sound clip cuts like a cue: at the playhead, only when inside it.
     const sound = this.selectedAudioClip;

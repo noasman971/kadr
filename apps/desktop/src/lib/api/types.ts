@@ -986,6 +986,10 @@ export type EditRequest =
   | { type: "applyVoicePreset"; clipId: number; preset: VoicePresetChoice | null }
   | { type: "setSpeedKeepsPitch"; clipId: number; keepsPitch: boolean }
   | { type: "removeBeats"; clipId: number }
+  /** The phone's overlays (decision record 0157): a main-track clip over the others, back into them, or deleted with its lane. */
+  | { type: "moveClipToOverlay"; clipId: number }
+  | { type: "moveOverlayToMain"; clipId: number; beforeClipId: number | null }
+  | { type: "removeOverlay"; clipId: number }
   /** Cuts the parts the silence dialog found and closes the gaps on the clip's track (and the subtitle tracks). */
   | { type: "removeSilences"; clipId: number; cuts: TickRange[] }
   /** Subtitle cues and styles name only what changes, like titles. */

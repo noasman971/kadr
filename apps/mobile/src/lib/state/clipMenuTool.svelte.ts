@@ -9,6 +9,7 @@ import * as backend from "../api/editorBackend";
 import { canFreeze, duplicateRequestOf, freezeFrameRequestAt, mirrorRequestOf, showsPicture } from "../editing/clipMenu";
 import { clipOfView } from "../editing/cutMarks";
 import { frameRateOf } from "../editing/mainTrack";
+import { isOnMainTrack } from "../editing/soundAndSpeed";
 import { translate } from "../i18n/translate";
 
 /** What the menu needs of the editor. */
@@ -63,9 +64,11 @@ export class ClipMenuTool {
     return this.clip !== null;
   }
 
+  /** On the main track only: the subtitles make room for the picture held, as the later clips do. */
   get canFreeze(): boolean {
     const clip = this.clip;
-    return clip !== null && canFreeze(clip);
+    const view = this.host.view;
+    return clip !== null && view !== null && canFreeze(clip) && isOnMainTrack(view, clip);
   }
 
   get canMirror(): boolean {
