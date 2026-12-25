@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn a_sample_is_found_at_its_exact_time_only() {
         let blur = blur_lost_after_frame_40();
-        for sample in &blur.region_samples {
+        for sample in blur.region_samples.iter() {
             assert_eq!(sample_at(&blur, sample.source_time), Some(sample));
         }
         for frame_index in [5, 42, 91] {
