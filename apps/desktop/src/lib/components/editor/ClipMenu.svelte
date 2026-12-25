@@ -1,7 +1,7 @@
 <!--
   The menu of a clip, opened by a right click on it (docs/ux.md, "Cut and
-  arrange"): duplicate, freeze frame, replace media, mirror, delete with or
-  without closing the gap. Duplicate and the deletes act on the selection
+  arrange"): duplicate, freeze frame, replace media, end a sound with the
+  video, mirror, delete with or without closing the gap. Duplicate and the deletes act on the selection
   (the clip clicked is in it); the others on the clip clicked.
 
   Arrow keys move between the actions, Escape or a click elsewhere closes it.
@@ -12,6 +12,7 @@
   import type { ClipView } from "../../api/types";
   import { t } from "../../i18n/i18n.svelte";
   import { editor } from "../../state/editor.svelte";
+  import { outlastsTheVideo } from "../../sounds/endWithVideo";
   import { canReplaceMediaOf } from "../../timeline/replaceMedia";
   import Icon from "../../ui/Icon.svelte";
   import type { IconName } from "../../ui/icons";
@@ -82,6 +83,13 @@
     }
     if (canReplaceMediaOf(opened)) {
       making.push({ label: t("clipMenu.replaceMedia"), icon: "arrowLeftRight", run: () => onReplaceMedia(opened) });
+    }
+    if (opened.kind === "audio" && editor.view && outlastsTheVideo(editor.view, opened)) {
+      making.push({
+        label: t("clipMenu.fitSoundToVideo"),
+        icon: "music",
+        run: () => void editor.edit({ type: "fitSoundToVideo", clipId }, openingIdentity),
+      });
     }
     const mirroring: MenuAction[] = showsPicture
       ? [

@@ -50,6 +50,7 @@
   import type { IconName } from "../../ui/icons";
   import KeyCap from "../../ui/KeyCap.svelte";
   import NumberField from "../../ui/NumberField.svelte";
+  import CopyCreditsButton from "../editor/CopyCreditsButton.svelte";
   import { formatFrameRate } from "../editor/projectFormat";
   import { FRAME_RATE_CHOICES, frameRateChoiceOf } from "../editor/projectShapes";
 
@@ -685,6 +686,12 @@
         <p class="muted small">
           {finished.encoderName}{finished.rendererDescription ? ` · ${finished.rendererDescription}` : ""}
         </p>
+        {#if exportJob.creditsText !== null}
+          <div class="credits">
+            <p>{t("sounds.creditNeeded")}</p>
+            <CopyCreditsButton text={exportJob.creditsText} />
+          </div>
+        {/if}
         {#if finished.warnings.length > 0}
           <div class="warnings">
             <strong>{t("export.warnings")}</strong>
@@ -1038,6 +1045,16 @@
   .result-file {
     font-weight: var(--font-weight-medium);
     overflow-wrap: anywhere;
+  }
+  .credits {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    margin-top: var(--space-3);
+  }
+  .credits p {
+    margin: 0;
   }
   .warnings ul {
     margin: 4px 0 0;

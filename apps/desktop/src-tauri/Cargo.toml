@@ -25,8 +25,9 @@ tauri-build.workspace = true
 
 [dependencies]
 # The editing layer shared with the mobile app (decision 0047), with Claude's
-# tools and the automatic subtitles, which only the desktop has.
-kadr-app-backend = { workspace = true, features = ["claude", "speech"] }
+# tools, which only the desktop has, the automatic subtitles and the search for
+# sounds.
+kadr-app-backend = { workspace = true, features = ["claude", "sound-search", "speech"] }
 kadr-app-link = { workspace = true, features = ["server"] }
 kadr-core.workspace = true
 # The automatic subtitles need speech recognition (decision 0043).

@@ -18,6 +18,8 @@
 //!   preview (decision record 0055);
 //! - [`speech_jobs`]: automatic subtitles, made on this computer by speech
 //!   recognition for the *Automatic subtitles* dialog (decision record 0057);
+//! - [`sound_search`]: music and sound effects looked for on the internet
+//!   (decision record 0156);
 //! - [`binary_messages`]: the byte layouts of pictures and sound;
 //! - [`recent_projects`]: the home screen's list;
 //! - [`claude_link`]: Claude's tool calls, passed by `kadr-mcp` through a local
@@ -44,7 +46,8 @@ pub mod window_closing;
 pub use kadr_app_backend::{
     beat_jobs, binary_messages, blur_overlay, blur_results, command_error, editing, export_job,
     loudness_jobs, media_workers, open_project, playback_sound, project_view, silence_search,
-    sound_view, stabilization_job, stabilization_results, text_library, tracking_job, waveforms,
+    sound_files, sound_search, sound_view, stabilization_job, stabilization_results, text_library,
+    tracking_job, waveforms,
 };
 
 use tauri::{Emitter, Manager, RunEvent};
@@ -53,13 +56,16 @@ use crate::app_state::AppState;
 use crate::commands::{
     beat_commands, blur_commands, claude_commands, editing_commands, export_commands,
     loudness_commands, picture_and_sound_commands, project_commands, proxy_commands,
-    silence_commands, speech_commands, stabilization_commands, title_style_commands,
+    silence_commands, sound_search_commands, speech_commands, stabilization_commands,
+    title_style_commands,
 };
 
 /// Name of the folder, in the user's documents, where new projects are created.
 const PROJECTS_FOLDER_NAME: &str = "Kadr";
 /// Name of the folder, in the app's cache folder, where proxies go.
 const PROXIES_FOLDER_NAME: &str = "proxies";
+/// Name of the folder, in the app's cache folder, of what the sound sites answer.
+const SOUND_SEARCH_FOLDER_NAME: &str = "sound-search";
 /// The event carrying a video's proxy state ([`proxy_jobs::ProxyStatus`]).
 const PROXY_CHANGED_EVENT: &str = "proxy-changed";
 
@@ -79,7 +85,8 @@ pub fn run() -> Result<(), tauri::Error> {
             let projects_folder = paths.document_dir()?.join(PROJECTS_FOLDER_NAME);
             // The cache folder is per computer and outside any project (on
             // Windows, %LOCALAPPDATA%), so proxies never travel with projects.
-            let proxy_cache_folder = paths.app_cache_dir()?.join(PROXIES_FOLDER_NAME);
+            let cache_folder = paths.app_cache_dir()?;
+            let proxy_cache_folder = cache_folder.join(PROXIES_FOLDER_NAME);
             let handle = app.handle().clone();
             let send_proxy_status = Box::new(move |status: proxy_jobs::ProxyStatus| {
                 // The window may have closed meanwhile: nobody is listening then.
@@ -89,6 +96,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 configuration_folder,
                 projects_folder,
                 proxy_cache_folder,
+                &cache_folder.join(SOUND_SEARCH_FOLDER_NAME),
                 send_proxy_status,
             )?);
             // Claude reaches the window through a local pipe; phones have none.
@@ -152,6 +160,11 @@ pub fn run() -> Result<(), tauri::Error> {
             loudness_commands::stop_loudness_measure,
             beat_commands::detect_clip_beats,
             beat_commands::stop_beat_detection,
+            sound_search_commands::search_sounds,
+            sound_search_commands::listen_to_sound,
+            sound_search_commands::add_found_sound,
+            sound_search_commands::stop_sound_work,
+            sound_search_commands::project_sound_credits,
             speech_commands::list_speech_models,
             speech_commands::transcribe_speech,
             speech_commands::add_transcribed_subtitles,

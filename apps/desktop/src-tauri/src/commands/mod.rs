@@ -15,6 +15,7 @@ pub mod picture_and_sound_commands;
 pub mod project_commands;
 pub mod proxy_commands;
 pub mod silence_commands;
+pub mod sound_search_commands;
 pub mod speech_commands;
 pub mod stabilization_commands;
 pub mod title_style_commands;

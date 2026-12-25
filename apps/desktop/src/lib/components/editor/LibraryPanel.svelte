@@ -1,6 +1,7 @@
 <!--
   The media library (docs/ux.md, "Import media"): imported files, files being
   read, files that could not be read, and the drop zone of an empty project.
+  Its other tabs hold the titles, and the sounds found on the internet.
 -->
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
@@ -15,6 +16,7 @@
   import KeyCap from "../../ui/KeyCap.svelte";
   import AutomaticSubtitlesDialog from "./AutomaticSubtitlesDialog.svelte";
   import MediaTile from "./MediaTile.svelte";
+  import SoundsTab from "./SoundsTab.svelte";
   import { SUBTITLE_FILE_EXTENSIONS } from "../../subtitles/subtitleSettings";
 
   interface Props {
@@ -25,7 +27,7 @@
 
   let { view, onImport, onMediaPointerDown }: Props = $props();
 
-  let activeTab = $state<"media" | "text">("media");
+  let activeTab = $state<"media" | "text" | "sounds">("media");
   let isTranscriptionDialogOpen = $state(false);
 
   const TITLE_STYLES: Array<{ style: TitleStyle; label: MessageKey; sample: MessageKey }> = [
@@ -73,6 +75,9 @@
       <button type="button" role="tab" aria-selected={activeTab === "text"} onclick={() => (activeTab = "text")}>
         <Icon name="type" size={14} />{t("library.text")}
       </button>
+      <button type="button" role="tab" aria-selected={activeTab === "sounds"} onclick={() => (activeTab = "sounds")}>
+        <Icon name="music" size={14} />{t("sounds.tab")}
+      </button>
     </div>
     <span class="spacer"></span>
     {#if activeTab === "media" && !isEmpty}
@@ -80,7 +85,8 @@
     {/if}
   </div>
 
-  <div class="body">
+  {#if activeTab === "sounds"}<SoundsTab {onImport} />{/if}
+  <div class="body" hidden={activeTab === "sounds"}>
     {#if activeTab === "text"}
       <p class="hint">{t("title.styles")}</p>
       <div class="title-styles">
@@ -172,6 +178,7 @@
     padding: 0 var(--space-2) 0 var(--space-3);
     border-bottom: 1px solid var(--color-border);
     flex: none;
+    container-type: inline-size;
   }
   .tabs {
     display: flex;
@@ -194,6 +201,12 @@
     color: var(--color-text);
     border-bottom-color: var(--color-accent);
   }
+  /* A narrow library: the three names and the import button, without the icons. */
+  @container (max-width: 240px) {
+    .tabs button :global(svg) {
+      display: none;
+    }
+  }
   .spacer {
     flex: 1;
   }
@@ -204,6 +217,9 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
+  }
+  .body[hidden] {
+    display: none;
   }
   .search {
     position: relative;

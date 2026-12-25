@@ -1,9 +1,10 @@
 // The touch timeline's title lanes (phase 9l, decision record 0150): titles
 // go on *Titles* tracks above the videos (`editing/titles.rs`), and each video
-// track other than the main one is a lane at the top of the timeline. A tap
-// selects a title; the selected title's handles move its edges and a finger
-// moves it along its lane, between the titles around it. Pure functions of
-// the project view, so they are tested without a back end or a screen.
+// track other than the main one is a lane at the top of the timeline, unless
+// it holds a video or a photo (`overlayLanes.ts`). A tap selects a title; the
+// selected title's handles move its edges and a finger moves it along its lane,
+// between the titles around it. Pure functions of the project view, so they are
+// tested without a back end or a screen.
 
 import type { ClipView, EditRequest, ProjectView, TitleStyle, TrackView } from "$desktop/api/types";
 import { snapToFrame, ticksPerFrame, type FrameRate } from "$desktop/time/ticks";
@@ -31,18 +32,28 @@ export interface ClipTimes {
   endTicks: number;
 }
 
-/**
- * The tracks drawn as title lanes, the top one first: every video track but
- * the main one (a project made on the phone has only *Titles* tracks there).
- */
-export function titleTracksOf(view: ProjectView): TrackView[] {
+/** Every video track above the main one, the top one first: the title lanes and the overlay lanes. */
+export function tracksAboveMainOf(view: ProjectView): TrackView[] {
   const main = mainTrackOf(view);
   return view.tracks.filter((track) => track.kind === "video" && track.id !== main?.id);
 }
 
-/** Title `clipId` with its track; `null` when no title lane holds a title of that id. */
+/**
+ * Whether a track above the main one is an overlay lane: a video, a photo or a
+ * freeze frame is on it. The computer can put titles beside them on the track.
+ */
+export function isOverlayTrack(track: TrackView): boolean {
+  return track.clips.some((clip) => clip.kind !== "text");
+}
+
+/** The tracks drawn as title lanes, the top one first: those above the main one that hold no picture. */
+export function titleTracksOf(view: ProjectView): TrackView[] {
+  return tracksAboveMainOf(view).filter((track) => !isOverlayTrack(track));
+}
+
+/** Title `clipId` with its track, a title lane or an overlay lane; `null` when neither holds a title of that id. */
 export function titleOf(view: ProjectView, clipId: number): TitleOnTrack | null {
-  for (const track of titleTracksOf(view)) {
+  for (const track of tracksAboveMainOf(view)) {
     const title = track.clips.find((clip) => clip.id === clipId);
     if (title && title.kind === "text") {
       return { track, title };

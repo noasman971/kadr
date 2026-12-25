@@ -183,7 +183,8 @@ export type PickedKind = "video" | "visual" | "sound" | "subtitles";
 export type MediaPlacement =
   | { kind: "atEndOfFirstTrack" }
   | { kind: "at"; trackId: number | null; startTicks: number }
-  | { kind: "insertedBefore"; clipId: number | null };
+  | { kind: "insertedBefore"; clipId: number | null }
+  | { kind: "overlay"; startTicks: number };
 
 /** Opens the picker for `kind` and copies the chosen file into the media folder; its name, `null` when cancelled. */
 export function pickMedia(kind: PickedKind): Promise<string | null> {

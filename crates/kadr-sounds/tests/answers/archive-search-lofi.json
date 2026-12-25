@@ -1,0 +1,70 @@
+{
+ "responseHeader": {
+  "status": 0
+ },
+ "response": {
+  "numFound": 185,
+  "start": 0,
+  "docs": [
+   {
+    "identifier": "jamendo-398841",
+    "title": "podnebo prod. - podnebo prod. - Road | FREE TYPE BEAT | 2019 | FULL | 130bpm",
+    "creator": "podnebo prod.",
+    "licenseurl": "http://creativecommons.org/licenses/by/3.0/",
+    "subject": [
+     "chillout",
+     "lofi",
+     "neutral",
+     "rap",
+     "Single"
+    ]
+   },
+   {
+    "identifier": "jamendo-525343",
+    "title": "Moonwalk - Laid Back (Lofi Trip-hop)",
+    "creator": "Moonwalk",
+    "licenseurl": "http://creativecommons.org/licenses/by/3.0/",
+    "subject": [
+     "lofi",
+     "sad",
+     "triphop",
+     "Single"
+    ]
+   },
+   {
+    "identifier": "jamendo-130763",
+    "title": "Z Asmut - Sound images",
+    "creator": "Z Asmut",
+    "licenseurl": "http://creativecommons.org/licenses/by/3.0/",
+    "subject": [
+     "abstract",
+     "ambient",
+     "hiphop",
+     "lofi",
+     "neutral",
+     "noiseambient",
+     "synthesizer",
+     "Album"
+    ]
+   },
+   {
+    "identifier": "jamendo-no-derivatives",
+    "title": "Someone - Never shown",
+    "creator": "Someone",
+    "licenseurl": "http://creativecommons.org/licenses/by-nc-nd/3.0/",
+    "subject": [
+     "lofi"
+    ]
+   },
+   {
+    "identifier": "jamendo-not-for-money",
+    "title": "Someone - Limited",
+    "creator": "Someone",
+    "licenseurl": "http://creativecommons.org/licenses/by-nc-sa/3.0/",
+    "subject": [
+     "lofi"
+    ]
+   }
+  ]
+ }
+}

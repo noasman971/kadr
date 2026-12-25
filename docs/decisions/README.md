@@ -80,6 +80,8 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0149](0149-the-preview-seen-closer.md) | Two fingers zoom into the phone's preview while a box to blur is drawn, by enlarging the picture in the web view and asking a more detailed frame once they are off; the project does not change | Accepted |
 | [0154](0154-many-transitions-and-borrowed-pictures.md) | Thirty more transition styles, combining two whole pictures in one function written in WGSL and Rust; on the phone, a clip with no pictures left lends its last ones instead of holding a frame | Accepted |
 | [0155](0155-letter-animations-templates-and-fonts.md) | Titles animated letter by letter in a pose drawn into their picture, loops, text templates as plain data, and 34 bundled font families; format 15 | Accepted |
+| [0156](0156-music-and-sound-search.md) | Music and sound effects searched from the device on public sites that need no key or account, in a crate of its own; the effects' names ship with Kadr, and each sound keeps its credit in a file beside it, so the project format does not change | Accepted |
+| [0157](0157-overlays-on-the-phone.md) | Overlays on the phone: ordinary clips on tracks above the main one, with their own lanes | Accepted |
 
 ## Template
 

@@ -48,7 +48,7 @@ Shown when the app starts, and when the user clicks the Kadr logo in the editor.
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ K  Project name ✓ Saved            ↶ ↷ │ 16:9 · 1920×1080 · 30 fps │ ? ⚙ [Export] │
 ├──────────────┬────────────────────────────────────────────┬──────────────────┤
-│ Media │ Text │                                            │ Inspector        │
+│Media│Text│Sons│                                            │ Inspector        │
 │ [search]   + │              Preview                       │ (selected clip,  │
 │ ▣ ▣          │                                            │  or the project) │
 │ ▣ ▣          │                                            │                  │
@@ -65,7 +65,7 @@ Shown when the app starts, and when the user clicks the Kadr logo in the editor.
 | Area | Content |
 |---|---|
 | **Top bar** | Logo (back to Home), project name (rename in place), save state, undo and redo (tooltip names the step: "Undo: split clip"), project format chip (opens the project in the inspector), shortcuts `?`, settings, **Export** |
-| **Library** (left) | *Media* tab: imported files as thumbnails with kind icon, length, a check when used in the timeline, and a **+** to add at the end. *Text* tab: title styles to add |
+| **Library** (left) | *Media* tab: imported files as thumbnails with kind icon, length, a check when used in the timeline, and a **+** to add at the end. *Text* tab: title styles to add. *Sounds* tab: music and sound effects found on the internet |
 | **Preview** (centre) | The project frame at the playhead, letterboxed to the project format. Transport: timecode, go to start, previous frame, play/pause, next frame, go to end, preview quality |
 | **Inspector** (right) | The selected clip's settings, in folding sections; the project's settings when nothing is selected |
 | **Timeline** (bottom) | Toolbar (split, delete, add a title, snapping, zoom, fit), ruler, track headers, tracks, playhead |
@@ -442,7 +442,8 @@ top bar; the export uses the project as it was when it started).
 
 Then **done**: *Your video is ready* (or GIF, sound, picture), the
 file with its size and export time, the encoder used, *Show in folder*, *Play the
-video* (or *Open*). Or a **human error**: what happened, why, what to do (*"The disk is full…
+video* (or *Open*). When a sound of the project must be credited, a line says so with
+*Copy the credits*. Or a **human error**: what happened, why, what to do (*"The disk is full…
 Free some space or pick another folder, then try again. Your previous file was not
 touched."*), with *Try again* and *Copy the details*.
 
@@ -698,6 +699,53 @@ keeping the pitch) and 0112 (beats).
   says the beats follow the curve instead of giving one). A notice offers *Undo*; the bin removes the markers. If the clip was deleted or
   plays another file by the time the detection ends, nothing is added and a
   message says to detect again.
+
+## Music and sounds found on the internet
+
+Decision record 0156. The library's *Sounds* tab: a genre, a mood or a noise becomes a
+clip at the playhead, without leaving Kadr.
+
+- **Searching.** One field (*"Genre, mood or sound"*), two kinds (*Music*, *Sound
+  effects*) and a few suggestions that search in one click. Results come as one types,
+  in French or in English. Rows are added under those there: none moves under the
+  pointer. *More results* goes on.
+  When nothing says every word, those Kadr knows are searched alone. When nothing is
+  found, the tab proposes other words, not the same for music and for effects.
+- **A row** has a round button to listen, the title, the length, one quiet word for the
+  licence (*Free*, *Credit needed*) and the author, whose end is cut when it is long.
+  While it plays, a thin line shows how far it is; the project's playback pauses. It is
+  as loud as the preview: when the preview is muted, nothing is heard and the row says
+  why. Space listens to the row that has the focus, Enter adds it, the arrows go from
+  row to row.
+- **Adding** (**+**) puts the sound at the playhead, on a free audio track. The button
+  becomes a ring that fills, and stops the download when clicked (a double click only
+  adds). Music longer than the video ends with its last picture, with a one-second fade;
+  its edge can be pulled out again. A sound effect is added whole. The sound is selected
+  when the person only waited for it. If they went on editing (a field being typed in,
+  another clip selected, a blur being drawn), nothing they do is disturbed: a notice
+  says that the sound is there, with *Undo*.
+- **A download that breaks** is said in the row, and by a notice wherever the person is,
+  both with *Continue*: the sound goes where it was asked for. When another search has
+  replaced the row, the sounds still coming are listed at the bottom of the tab, with
+  the same ring, or with *Continue* and a cross to give up.
+- **Credits.** When a licence asks to name the author, a notice says so once. *Copy the
+  credits*, at the bottom of the tab and in the export window once the file is ready,
+  copies the text to paste under the video, for the sounds the project really uses. The
+  export window gives those of the file, whatever changed in the project meanwhile. It
+  is absent when nothing is owed.
+- **Known songs** cannot be provided, and the list says it, with what to do instead:
+  under the results, or first when the words look like the name of a song and nothing is
+  found.
+- **Limited use.** Sounds whose licence forbids commercial use, or asks to share the
+  video the same way, appear only once *Also show sounds with limited use* is ticked,
+  with a sentence saying what that means.
+- **Privacy.** Before the first search, the tab says which sites receive the words
+  typed, and that nothing else is sent.
+- **Without a connection**, sound effects are still found (their names come with Kadr),
+  as is music searched lately; the tab says that there is no connection.
+- *Import my file* opens the usual file chooser.
+- **End with the video**, in the menu of a sound that goes on after the last picture,
+  ends it there with a fade.
 
 ## Claude in the app (phase 7)
 

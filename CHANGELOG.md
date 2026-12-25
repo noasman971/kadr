@@ -8,6 +8,35 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (music and sounds found on the internet)
+
+- The library has a *Sounds* tab: type a genre, a mood or a noise, in French or in
+  English, listen, and add the sound at the playhead in one click. Music comes from
+  Incompetech and the Internet Archive, sound effects from the USC library and Wikimedia
+  Commons, without an account or a key (decision record 0156).
+- Each sound says what its licence asks. *Copy the credits*, in the tab and once an
+  export is finished, gives the text to paste under the video for the sounds it really
+  uses. Sounds of limited use stay hidden unless asked for.
+- Music longer than the video ends with its last picture, with a one-second fade. *End
+  with the video*, in a sound's menu, does the same for any sound.
+- Editing goes on while a sound downloads. A download that was cut says so wherever you
+  are, and goes on from where it stopped.
+- Sound effects are found without a connection: the names of 3,799 of them come with
+  Kadr. Only the words typed are sent, to those sites; nothing about the project or the
+  computer.
+
+### Added (videos and photos over the video, on the phone)
+
+- On the phone, *Overlay* lays videos and photos over the main video from the playhead,
+  at half its size. Fingers move, pinch and turn them on the preview; on the timeline
+  they have their own lanes, where they are moved and trimmed (decision record 0157).
+- *Move on top* takes a clip out of the main video and lays it over the others; *Move to
+  the video* puts an overlay back into it.
+- An overlay stops with the main video: added near its end, it comes back to end with it.
+  Made slower, it goes to a lane above when the next one is in the way.
+- Videos and photos that the computer placed above the main video can now be selected and
+  edited on the phone.
+
 ### Changed (edits answered at once)
 
 - Edits are answered at once, whatever the project's length: the project is saved just

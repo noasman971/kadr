@@ -113,7 +113,8 @@ crate `kadr-app-backend` (`crates/kadr-app-backend/src/`, decision record 0047),
 and `kadr-desktop` re-exports its modules under their old names
 (`kadr_desktop::editing`, `open_project`, …). Its `claude` feature brings
 Claude's side of the open project (`impl EditableProject for OpenProject`) and
-its `speech` feature the transcribed subtitles: only the desktop turns them on.
+its `speech` feature the transcribed subtitles, and its `sound-search` feature the
+search for sounds.
 
 | Module | Role |
 |---|---|
@@ -125,6 +126,7 @@ its `speech` feature the transcribed subtitles: only the desktop turns them on.
 | `project_view.rs` (shared) | `ProjectView`: the description the front end draws, rebuilt after every change, with tracks in display order and computed clip lengths |
 | `media_workers.rs` | The preview and thumbnail threads, which own their decoders (FFmpeg's are not `Send`). The preview thread renders only the newest waiting request. Both read proxies when they are ready, and close their files on request. Dropping a worker ends its thread and waits for it; tests (`AppState::for_tests`) give the preview the CPU renderer, so they open no GPU |
 | `proxy_jobs.rs` | Proxies of heavy videos: the worker thread that checks each new video, makes proxies one at a time, and sends their states (decision record 0055) |
+| `sound_search.rs`, `sound_files.rs` (shared, feature `sound-search`) | Music and sound effects looked for on the internet with `kadr-sounds`, added to the project and credited (decision record 0156) |
 | `binary_messages.rs` | The byte layouts of frames, thumbnails, waveforms and sound |
 | `commands/` | The Tauri commands, thin calls into the above and `kadr-engine` |
 | `recent_projects.rs` | The home screen's list, in the app's configuration folder |
@@ -143,6 +145,7 @@ its `speech` feature the transcribed subtitles: only the desktop turns them on.
 | `lib/ui/` | Reusable components: buttons, icon buttons, dialog, key caps, notifications, icons |
 | `lib/i18n/` | French and English texts (`messages.en.ts` defines the keys, `messages.fr.ts` must translate all of them) |
 | `lib/styles/` | Design tokens (`tokens.css`) and base styles |
+| `lib/sounds/` | The search for sounds, the listening and the licences' words, without Svelte: the phone's app imports them |
 | `lib/time/`, `lib/timeline/` | Ticks, frames and timecodes; time ↔ pixels and ruler steps (unit-tested) |
 
 The front end holds **no project data of its own**: it draws the latest project view
@@ -667,6 +670,60 @@ Phase 8p (decision records 0110 to 0112, [ux.md](ux.md#sound-effects-and-beats-p
   timeline ticks and the tempo as played; `TimelineClip.svelte` draws them
   (`src/lib/sound/beatMarks.ts`, tested) and `collectSnapPoints` snaps to them.
   `removeBeats` forgets them.
+
+## Music and sounds found on the internet
+
+Decision record 0156, [ux.md](ux.md#music-and-sounds-found-on-the-internet). The library's
+*Sounds* tab is `SoundsTab.svelte`, `SoundRow.svelte` and `SoundsBeingAdded.svelte` (the
+downloads whose row is gone), its state
+`state/soundSearch.svelte.ts`, on top of two classes without Svelte that the phone uses
+too: `sounds/soundSearch.ts` (when a search starts, which answers count, which sentences
+show) and `sounds/soundListener.ts` (one sound at a time). The back end is
+`kadr-app-backend`'s `sound_search.rs` behind `commands/sound_search_commands.rs`.
+
+- **Searching:** `search_sounds` sends events through a `Channel`: `results` (rows to add
+  under those there), `sourceFailed` and `done`. A search starts 400 ms after the last
+  letter, or at once with Enter or a suggestion; a newer one stops the one before, and
+  `SoundSearcher` numbers them, so an older answer is never shown. A search stopped by
+  the back end never says `done`. For effects a first
+  `done` comes at once, from the names Kadr holds; Wikimedia's may follow with a second.
+- **Order of the calls:** Tauri runs commands on several threads, so two calls made one
+  after the other may arrive in the other order, and a stop would end what was asked
+  after it. `SoundListener` and `SoundSearcher` therefore wait for the answer of a stop
+  before asking anything, send none when a call replaces another (the back end does it),
+  and ask once more when the call before ended theirs. An addition waits for the end of
+  the last call for the same sound, which the back end refuses to add twice at once.
+- **Identifiers only:** the back end keeps the sounds it found (`SoundSearch`), and the
+  page names one by its `id`. An unknown id is `soundRefused`: the page can never
+  make the back end fetch an address.
+- **Listening:** `listen_to_sound` answers MP3 bytes, the first 1.5 MB of a piece of
+  music or a whole effect, played from a `blob:` address. The last eight are kept in
+  memory, and used again when the sound is added. The project's playback and a sound
+  listened to are never heard together.
+- **Adding:** `add_found_sound` takes its ticket with the project held, fetches the file
+  outside the edit queue (editing goes on), then checks that the same opening is still
+  open and adds the sound in one undo step (`addFoundSound`). `stop_sound_work`, or
+  closing the project (`AppState::stop_analyses_of_open_project`), stops it
+  (`superseded`, ignored), and no file is left. A download cut in the middle is
+  `soundDownloadStopped`: asking again goes on from there.
+- **Landing:** the new clip is selected only if the user did nothing else meanwhile
+  (`isStillFollowed` in `state/soundSearch.svelte.ts`: same selection, focus not
+  outside the tab, no blur or colour being picked). Anything that changes the selection
+  by itself needs the same care: it closes the inspector's fields, and the next letters
+  typed become shortcuts.
+- **Files:** `<project folder>/<project name> - Sounds/<title> - <author>.mp3`, with
+  `<file>.credit.json` beside it. A sound already there, or already in the project, is not
+  fetched again.
+- **Credits:** `project_sound_credits` reads the credit files of the sounds the clips
+  really play. `soundCredits` (front end) asks again after each change of the project while
+  the tab is open. `exportJob` asks for its own when an export starts, since the file is
+  made from the project as it is then (`creditsText`).
+- **End with the video** (`fitSoundToVideo`) is an ordinary edit, offered by the menu of a
+  sound that goes on after the last picture (`sounds/endWithVideo.ts`).
+- **Trying it without the sites** (debug builds only): with `KADR_SOUND_SITES_PORT` set to
+  the port of a server on `127.0.0.1`, each site is a folder of it
+  (`/archive.org/…`, `/incompetech.com/…`, `/commons.wikimedia.org/…`), as in the tests
+  (`crates/kadr-sounds/tests/support/`).
 
 ## Export
 

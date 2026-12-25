@@ -12,6 +12,10 @@ publish.workspace = true
 # The automatic subtitles (decision 0057), which need the engine's speech
 # recognition: on for the desktop app and, since decision 0125, the mobile app.
 speech = ["kadr-engine/speech"]
+# Music and sound effects looked for on the internet (decision 0156): both apps
+# turn it on. The only part of this crate that reaches the network, through
+# kadr-sounds.
+sound-search = ["dep:kadr-sounds"]
 # Claude's tools share the open project's history (decision 0030): the desktop
 # app only. Claude's tools need FFmpeg and speech recognition.
 claude = ["dep:kadr-tools"]
@@ -20,12 +24,15 @@ claude = ["dep:kadr-tools"]
 kadr-core.workspace = true
 kadr-engine.workspace = true
 kadr-media.workspace = true
+kadr-sounds = { workspace = true, optional = true }
 kadr-tools = { workspace = true, optional = true }
 rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# The pictures of the tests' stand-in files.
+image.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
