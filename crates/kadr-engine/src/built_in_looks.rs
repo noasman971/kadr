@@ -10,12 +10,12 @@
 //!
 //! # How a look is made
 //!
-//! Each look is a [`LookRecipe`] applied to the colours of a 33 × 33 × 33 cube, on
+//! Each look is a `LookRecipe` applied to the colours of a 33 × 33 × 33 cube, on
 //! the same gamma-encoded R'G'B' as every LUT:
 //!
-//! 1. the tone curve, on each channel ([`ToneCurve`]);
+//! 1. the tone curve, on each channel (`ToneCurve`);
 //! 2. the colour split into its brightness and its chroma (Cb, Cr);
-//! 3. a range of hues treated apart ([`HueBand`]): greens for *forest*, skin for
+//! 3. a range of hues treated apart (`HueBand`): greens for *forest*, skin for
 //!    *golden skin*, and skin kept alive by the looks that take colour away;
 //! 4. the saturation, then a tint for the shadows, the mid tones and the
 //!    highlights, which leaves the brightness alone;
