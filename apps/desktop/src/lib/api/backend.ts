@@ -36,6 +36,7 @@ import type {
   ProxyOverview,
   RecentProject,
   SavedTitleStyleResponse,
+  SaveOutcome,
   SilencePlan,
   SilenceSearchSettings,
   SoundAdditionProgress,
@@ -62,10 +63,23 @@ export const backend = {
     invoke<ProjectView>("create_project", { name, format }),
   openProject: (filePath: string) => invoke<ProjectView>("open_project", { filePath }),
   getProjectView: () => invoke<ProjectView | null>("get_project_view"),
-  closeProject: () => invoke<void>("close_project"),
+  /** Refused (`projectFileNotSaved`) when the last changes cannot be saved, unless `leavesUnsaved`. */
+  closeProject: (leavesUnsaved: boolean) => invoke<void>("close_project", { leavesUnsaved }),
   renameProject: (newName: string) => invoke<ProjectView>("rename_project", { newName }),
   saveProjectAs: (filePath: string) => invoke<ProjectView>("save_project_as", { filePath }),
   saveProject: () => invoke<ProjectView>("save_project"),
+  /**
+   * Waits until the changes made so far are saved, and answers how it ended: an
+   * edit is answered before its file is written (decision record 0076).
+   */
+  waitUntilSaved: () => invoke<SaveOutcome | null>("wait_until_saved"),
+  /**
+   * Waits until the project is on the disk, trying a failed save once more.
+   * Throws `projectFileNotSaved` when it cannot be.
+   */
+  finishSaving: () => invoke<void>("finish_saving"),
+  /** Closes the window as its close button does; with `leavesUnsaved`, whatever could not be saved. */
+  closeWindow: (leavesUnsaved: boolean) => invoke<void>("close_window", { leavesUnsaved }),
 
   /**
    * Changes the project of `openingIdentity` (the view's, when the gesture was

@@ -813,6 +813,7 @@ and say which folders Claude may touch.
 | Loading | A spinner where the content will be; the rest stays usable |
 | Error | What happened, why, what to do; never a raw code. Engine messages are translated for the cases the app knows, and shown as they are otherwise |
 | Long text | Names are cut with an ellipsis and shown whole in a tooltip; French, about 20 % longer than English, is the reference for widths |
+| Not saved | The top bar says *Saving…* when a save lasts more than a second, and *Not saved* when it failed, with the reason as a tooltip. Going home, or closing the window, waits for the save. When it fails, nothing is left without asking: *"The last changes are not saved"*, with **Save elsewhere…**, **Keep editing** and **Leave without saving** (*Close without saving* for the window) |
 | Missing file | A media file moved since the project was saved: its tile and clips are marked *Missing*, the preview shows a placeholder. A LUT file moved: the clip is shown without its look, and the inspector says so under the LUT's name (*"… cannot be found: … Choose the file again."*). Relinking arrives after the MVP |
 
 ## Notifications

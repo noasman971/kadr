@@ -794,6 +794,7 @@ export interface ProjectView {
   revision: number;
   name: string;
   filePath: string;
+  /** Why the last save that ended failed; the change this view shows may still be on its way (`SaveOutcome`). */
   saveFailure: string | null;
   settings: SettingsView;
   adoptsFirstVideoFormat: boolean;
@@ -803,6 +804,15 @@ export interface ProjectView {
   tracks: TrackView[];
   undoLabel: string | null;
   redoLabel: string | null;
+}
+
+/** How the saving of the changes made so far ended (`project_commands.rs`). */
+export interface SaveOutcome {
+  openingIdentity: number;
+  /** Why the project could not be saved, or `null`. */
+  saveFailure: string | null;
+  /** A file the last view shows was lost or found since: it is out of date. */
+  missingFilesChanged: boolean;
 }
 
 /** What Claude did to the project, sent by the back end (`claude_link.rs`). */
@@ -988,6 +998,14 @@ export type EditRequest =
   | { type: "removeBeats"; clipId: number }
   /** Ends a sound with the last picture, with a one-second fade; nothing when it ends before. */
   | { type: "fitSoundToVideo"; clipId: number }
+  /** The phone's overlays (decision record 0157): a main-track clip over the others, back into them, or deleted with its lane. */
+  | { type: "moveClipToOverlay"; clipId: number }
+  | { type: "moveOverlayToMain"; clipId: number; beforeClipId: number | null }
+  | { type: "removeOverlay"; clipId: number }
+  | { type: "duplicateOverlay"; clipId: number }
+  | { type: "resetOverlayPicture"; clipId: number }
+  | { type: "setOverlaySpeed"; clipId: number; speed: number }
+  | { type: "setOverlaySpeedCurve"; clipId: number; preset?: SpeedPreset }
   /** Cuts the parts the silence dialog found and closes the gaps on the clip's track (and the subtitle tracks). */
   | { type: "removeSilences"; clipId: number; cuts: TickRange[] }
   /** Subtitle cues and styles name only what changes, like titles. */
@@ -1307,6 +1325,11 @@ export type EditNotice =
       removedEffectCount: number;
       /** The new media ended sooner: the clip got shorter. */
       wasShortened: boolean;
+    }
+  | {
+      /** The phone moved a clip over the main video: its subtitles went, though it is still heard (`editing/overlays.rs`). */
+      type: "subtitlesRemoved";
+      cueCount: number;
     }
   | {
       type: "subtitlesTranscribed";

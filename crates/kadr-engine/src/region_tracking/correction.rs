@@ -139,7 +139,7 @@ pub fn corrected_tracked_blur(
     // The box the user corrected from is now followed: a box placed by hand
     // on that frame would keep pinning the old place (decision record 0130).
     TrackedBlur {
-        region_samples,
+        region_samples: region_samples.into(),
         ..blur.without_hand_placed_box_on_frame_of(request.selection_time, frame_rate)
     }
 }
@@ -314,7 +314,8 @@ mod tests {
                     TrackingConfidence::Lost,
                     RegionSampleOrigin::Tracker,
                 ),
-            ],
+            ]
+            .into(),
             ..TrackedBlur::with_default_style()
         }
     }
@@ -466,7 +467,7 @@ mod tests {
         // Analysed up to frame 40 only: a transition set later shows the clip
         // on to frame 90, where the blur holds frame 40's region, "confident".
         let mut blur = blur_lost_after_frame_40();
-        blur.region_samples.truncate(3);
+        blur.region_samples = blur.region_samples[..3].into();
         let request = correction_request(10, 60, 91);
         // The new analysis is only uncertain past frame 40, yet it is the
         // only one that looked at those frames.
@@ -499,12 +500,13 @@ mod tests {
     #[test]
     fn anchors_are_found_on_each_side() {
         let mut blur = blur_lost_after_frame_40();
-        blur.region_samples.push(sample(
+        let correction = sample(
             95,
             150.0,
             TrackingConfidence::Confident,
             RegionSampleOrigin::ManualCorrection,
-        ));
+        );
+        blur.region_samples = [&blur.region_samples[..], &[correction]].concat().into();
         assert_eq!(anchors_around(&blur, FRAME_RATE, 60), (Some(10), Some(95)));
         assert_eq!(anchors_around(&blur, FRAME_RATE, 10), (None, Some(95)));
         assert_eq!(anchors_around(&blur, FRAME_RATE, 5), (None, Some(10)));

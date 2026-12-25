@@ -29,6 +29,7 @@ import { snapToFrame, ticksPerFrame } from "$desktop/time/ticks";
 import { audioClipOf } from "../editing/audioLanes";
 import { clipOfView } from "../editing/cutMarks";
 import { clipOf, frameRateOf, mainTrackOf } from "../editing/mainTrack";
+import { overlayOf } from "../editing/overlayLanes";
 import { titleOf } from "../editing/titleLanes";
 
 /** The values a picture's diamond keys together. */
@@ -77,7 +78,8 @@ export function keyedSelectionOf(view: ProjectView, clipId: number | null): Keye
     return null;
   }
   const main = mainTrackOf(view);
-  const picture = (main ? clipOf(main, clipId) : null) ?? titleOf(view, clipId)?.title ?? null;
+  const aboveMain = titleOf(view, clipId)?.title ?? overlayOf(view, clipId)?.clip ?? null;
+  const picture = (main ? clipOf(main, clipId) : null) ?? aboveMain;
   if (picture) {
     return { clip: picture, values: PICTURE_VALUES };
   }

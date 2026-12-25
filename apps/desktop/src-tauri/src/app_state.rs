@@ -21,6 +21,7 @@ use crate::speech_jobs::Transcriptions;
 use crate::stabilization_job::StabilizationJobs;
 use crate::tracking_job::TrackingJobs;
 use crate::waveforms::Waveforms;
+use crate::window_closing::WindowClosing;
 
 /// The app's state, managed by Tauri.
 pub struct AppState {
@@ -63,6 +64,8 @@ pub struct AppState {
     pub claude: ClaudeToolbox,
     /// Proxies of heavy videos, made in the background (decision record 0055).
     pub proxies: ProxyJobs,
+    /// Whether the window waits for a save to close (decision record 0076).
+    pub window_closing: WindowClosing,
 }
 
 impl AppState {
@@ -149,6 +152,7 @@ impl AppState {
             beat_analyses: BeatAnalyses::default(),
             sound_search: Arc::new(sound_search),
             proxies,
+            window_closing: WindowClosing::default(),
         })
     }
 

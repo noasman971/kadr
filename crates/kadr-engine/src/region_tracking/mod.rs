@@ -657,7 +657,7 @@ impl RegionTrackingReport {
     /// A tracked blur in `style` (shape, margin, softness) holding these samples.
     pub fn tracked_blur_like(&self, style: &TrackedBlur) -> TrackedBlur {
         TrackedBlur {
-            region_samples: self.region_samples.clone(),
+            region_samples: self.region_samples.as_slice().into(),
             ..style.clone()
         }
     }
@@ -898,7 +898,7 @@ pub fn track_region(
         .collect();
     let region_samples = track_samples::simplified_samples(&tracked_frames);
     let unsure_ranges = TrackedBlur {
-        region_samples: region_samples.clone(),
+        region_samples: region_samples.as_slice().into(),
         ..TrackedBlur::with_default_style()
     }
     .unsure_ranges();

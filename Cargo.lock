@@ -2682,6 +2682,7 @@ dependencies = [
 name = "kadr-app-backend"
 version = "0.1.0"
 dependencies = [
+ "image",
  "kadr-core",
  "kadr-engine",
  "kadr-media",

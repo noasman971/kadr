@@ -30,13 +30,13 @@
   import { translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
   import { BACKGROUND_COLORS } from "../state/formatTool.svelte";
-  import { PICTURE_TABS, type PictureTab } from "../state/pictureTool.svelte";
+  import type { PictureTab } from "../state/pictureTool.svelte";
 
   const tool = editorSession.picture;
   const clip = $derived(tool.clip);
   const color = $derived(clip ? colorSettingsOf(clip) : null);
 
-  const TAB_OPTIONS = PICTURE_TABS.map((tab) => ({ value: tab, label: translate(`picture.tab.${tab}` as MobileMessageKey) }));
+  const tabOptions = $derived(tool.tabs.map((tab) => ({ value: tab, label: translate(`picture.tab.${tab}` as MobileMessageKey) })));
   const UNITS: Partial<Record<ColorSlider["name"], string>> = { contrast: " %", saturation: " %", hue: "°", sharpen: " %", vignette: " %" };
   const SLIDER_LABELS: Record<ColorSlider["name"], MessageKey> = {
     exposure: "inspector.exposure",
@@ -90,7 +90,7 @@
 <BottomSheet title={translate("picture.title")} onClose={() => tool.close()}>
   {#if clip && color}
     <div class="picture">
-      <ChoiceChips label={translate("picture.tabs")} options={TAB_OPTIONS} chosen={tool.tab} onChoose={(tab: PictureTab) => tool.chooseTab(tab)} asTabs />
+      <ChoiceChips label={translate("picture.tabs")} options={tabOptions} chosen={tool.tab} onChoose={(tab: PictureTab) => tool.chooseTab(tab)} asTabs />
 
       {#if tool.tab === "color"}
         {#each BASIC_COLOR_SLIDERS as slider (slider.name)}

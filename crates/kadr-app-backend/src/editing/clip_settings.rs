@@ -415,6 +415,16 @@ pub fn reset_clip_picture(
     session: &mut EditSession,
     clip_id: ClipId,
 ) -> Result<EditOutcome, EditError> {
+    reset_picture_to_size(session, clip_id, 1.0)
+}
+
+/// The same, the picture going back to `size` (1 fills the canvas): an overlay of
+/// the phone goes back to half of it (`overlays.rs`).
+pub(super) fn reset_picture_to_size(
+    session: &mut EditSession,
+    clip_id: ClipId,
+    size: f32,
+) -> Result<EditOutcome, EditError> {
     let animated = animated_properties(session.project(), clip_id)?;
     let is_flipped = session
         .project()
@@ -426,7 +436,7 @@ pub fn reset_clip_picture(
         let defaults = [
             (AnimatableProperty::PositionX, 0.0),
             (AnimatableProperty::PositionY, 0.0),
-            (AnimatableProperty::Scale, 1.0),
+            (AnimatableProperty::Scale, size),
             (AnimatableProperty::Rotation, 0.0),
             (AnimatableProperty::Opacity, 1.0),
         ];
@@ -447,6 +457,19 @@ pub fn reset_clip_picture(
     })
 }
 
+/// The speed the interface asks for, brought within what the engine plays.
+pub(super) fn speed_from_multiplier(multiplier: f64) -> PlaybackSpeed {
+    let clamped = if multiplier.is_finite() {
+        multiplier.clamp(
+            PlaybackSpeed::SLOWEST_MULTIPLIER,
+            PlaybackSpeed::FASTEST_MULTIPLIER,
+        )
+    } else {
+        1.0
+    };
+    PlaybackSpeed::from_multiplier(clamped).unwrap_or(PlaybackSpeed::NORMAL)
+}
+
 /// Changes the clip's speed. Its length on the timeline changes with it; later
 /// clips stay where they are, so a longer clip that would overlap is refused,
 /// unless `moves_later_clips` (a phone's magnetic main track, decision record
@@ -461,15 +484,7 @@ pub fn set_clip_speed(
     multiplier: f64,
     moves_later_clips: bool,
 ) -> Result<EditOutcome, EditError> {
-    let clamped = if multiplier.is_finite() {
-        multiplier.clamp(
-            PlaybackSpeed::SLOWEST_MULTIPLIER,
-            PlaybackSpeed::FASTEST_MULTIPLIER,
-        )
-    } else {
-        1.0
-    };
-    let speed = PlaybackSpeed::from_multiplier(clamped).unwrap_or(PlaybackSpeed::NORMAL);
+    let speed = speed_from_multiplier(multiplier);
     session.transaction("changeSpeed", |transaction| {
         later_clips::execute_with_later_clips_following(
             transaction,

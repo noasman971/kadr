@@ -12,7 +12,8 @@
 //!   never blocks the window.
 //! - Tools that change it hold the project's lock for the call: a user gesture
 //!   and a Claude call never interleave.
-//! - `open_project` and `create_project` open the project in the window.
+//! - `open_project` and `create_project` open the project in the window, once the
+//!   last changes of the one it shows are saved, and are refused if they cannot be.
 //! - Analyses started by `blur_region` are added as soon as they end (a timer).
 //! - When the user opened another project since Claude's last call (in this
 //!   app, or before it was started, while calls ran on the project file), Claude
@@ -26,11 +27,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use kadr_app_backend::project_writer::write_project_file;
 use kadr_app_link::{LinkRequest, LinkResponse};
 use kadr_core::ids::ClipId;
 use kadr_core::project::Project;
 use kadr_engine::MediaBackend;
-use kadr_engine::project_files::{PictureDescriber, save_project_file};
+use kadr_engine::project_files::PictureDescriber;
 use kadr_engine::title_style_presets::TITLE_STYLE_PRESETS_FILE_NAME;
 use kadr_tools::{
     AllowedFolders, CLAUDE_ACCESS_FILE_NAME, CLAUDE_UNDO_LABEL_PREFIX, EditableProject,
@@ -182,6 +184,7 @@ fn run_call(app: &AppHandle, request: LinkRequest) -> LinkResponse {
     state
         .claude
         .remember_project_of_call(slot.as_ref().map(ProjectSeenByClaude::of));
+    let saving = slot.as_ref().map(OpenProject::saving);
     drop(slot);
     if let (Some(change), Some(project_file)) = (change, &project_file) {
         if change.opened_project {
@@ -192,6 +195,12 @@ fn run_call(app: &AppHandle, request: LinkRequest) -> LinkResponse {
         let _ = app.emit(CLAUDE_CHANGED_EVENT, change);
         // Claude may have imported heavy videos, or opened another project.
         state.notice_media_of_open_project();
+        // Claude is answered once its change is in the file: it may read the
+        // file next, once Kadr is closed (`kadr-mcp` on its own). The window
+        // shows the change already, and nothing holds the project.
+        if let Some(saving) = saving {
+            let _ = saving.finish();
+        }
     }
     LinkResponse::from_tool_output(&with_notice(output, notice), project_file)
 }
@@ -266,6 +275,39 @@ struct AppProjectHost<'slot> {
     has_opened_a_project: bool,
 }
 
+impl AppProjectHost<'_> {
+    /// Saves the project about to be replaced. It stays open when its last
+    /// changes cannot be saved: the user, not Claude, decides to lose them.
+    fn save_project_left(&mut self) -> Result<(), ToolError> {
+        let Some(previous) = self.slot.as_mut() else {
+            return Ok(());
+        };
+        previous.save_before_leaving().map_err(|reason| {
+            ToolError::new(format!(
+                "the project open in the Kadr window has changes that could not be saved \
+                 ({reason}), and opening another project would lose them: nothing was opened or \
+                 created. Ask the user to go back to Kadr's home screen, which offers to save \
+                 the project elsewhere or to leave it, then try again"
+            ))
+        })
+    }
+
+    /// Opens the project of `file_path` in the window, in place of the one
+    /// [`Self::save_project_left`] saved: that one is not written any more.
+    fn show_project_of(&mut self, file_path: PathBuf) -> Result<(), ToolError> {
+        // The project becomes the user's, in the window, which shows and exports all
+        // its media whatever folders Claude may use: it is corrected with all of them
+        // too, or the user's blurs would be left behind.
+        let opened = OpenProject::open(file_path, &|media_path| {
+            self.backend.describe_video_stream(media_path).ok()
+        })
+        .map_err(|error| ToolError::new(error.details))?;
+        *self.slot = Some(opened);
+        self.has_opened_a_project = true;
+        Ok(())
+    }
+}
+
 impl ProjectHost for AppProjectHost<'_> {
     fn open_project(&self) -> Option<&dyn EditableProject> {
         self.slot.as_ref().map(|open| open as &dyn EditableProject)
@@ -278,8 +320,11 @@ impl ProjectHost for AppProjectHost<'_> {
     }
 
     fn create_project(&mut self, project: Project, file_path: PathBuf) -> Result<(), ToolError> {
-        save_project_file(&project, &file_path)?;
-        self.open_project_file(file_path, &|_| None)
+        // First, in case it is the same file: the project left must not be written
+        // over the new one.
+        self.save_project_left()?;
+        write_project_file(&project, &file_path)?;
+        self.show_project_of(file_path)
     }
 
     fn open_project_file(
@@ -287,19 +332,8 @@ impl ProjectHost for AppProjectHost<'_> {
         file_path: PathBuf,
         _: &PictureDescriber<'_>,
     ) -> Result<(), ToolError> {
-        // The project becomes the user's, in the window, which shows and exports all
-        // its media whatever folders Claude may use: it is corrected with all of them
-        // too, or the user's blurs would be left behind.
-        let opened = OpenProject::open(file_path, &|media_path| {
-            self.backend.describe_video_stream(media_path).ok()
-        })
-        .map_err(|error| ToolError::new(error.details))?;
-        if let Some(previous) = self.slot.as_mut() {
-            previous.save();
-        }
-        *self.slot = Some(opened);
-        self.has_opened_a_project = true;
-        Ok(())
+        self.save_project_left()?;
+        self.show_project_of(file_path)
     }
 }
 
@@ -404,5 +438,114 @@ impl EditableProject for SnapshotProject {
 
     fn save_as(&mut self, _: PathBuf) -> Result<(), ToolError> {
         Err(read_only())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kadr_core::commands::{AddTrack, TrackPosition};
+    use kadr_core::project::ProjectSettings;
+    use kadr_core::timeline::TrackKind;
+    use kadr_engine::project_files::load_project_file;
+    use kadr_media::FfmpegBackend;
+
+    use super::*;
+
+    /// `Interview.kadr` in `folder`, open in the window, with `count` tracks just
+    /// added by the user.
+    fn project_with_tracks_just_added(folder: &Path, count: usize) -> Option<OpenProject> {
+        let mut open_project = OpenProject::create(
+            folder.join("Interview.kadr"),
+            ProjectSettings::landscape_1080p(),
+            false,
+        )
+        .unwrap();
+        for _ in 0..count {
+            open_project
+                .edit(|session, _| {
+                    session.execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+                })
+                .unwrap();
+        }
+        Some(open_project)
+    }
+
+    fn host_of(slot: &mut Option<OpenProject>) -> AppProjectHost<'_> {
+        AppProjectHost {
+            slot,
+            backend: Arc::new(FfmpegBackend::new().unwrap()),
+            has_opened_a_project: false,
+        }
+    }
+
+    fn empty_project() -> Project {
+        Project::new(ProjectSettings::square_1080())
+    }
+
+    fn track_count(slot: &Option<OpenProject>) -> usize {
+        slot.as_ref().unwrap().project().timeline().tracks().len()
+    }
+
+    fn tracks_saved_in(file_path: &Path) -> usize {
+        let project = load_project_file(file_path).unwrap();
+        project.timeline().tracks().len()
+    }
+
+    #[test]
+    fn an_empty_project_made_over_the_open_one_is_empty_in_the_window_and_on_the_disk() {
+        for _ in 0..5 {
+            let folder = tempfile::tempdir().unwrap();
+            let file_path = folder.path().join("Interview.kadr");
+            // The last change is still on its way to the disk.
+            let mut slot = project_with_tracks_just_added(folder.path(), 40);
+            host_of(&mut slot)
+                .create_project(empty_project(), file_path.clone())
+                .unwrap();
+            assert_eq!(track_count(&slot), 0);
+            assert_eq!(tracks_saved_in(&file_path), 0);
+        }
+    }
+
+    #[test]
+    fn claude_opens_another_project_once_the_users_changes_are_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let trip = folder.path().join("Trip.kadr");
+        write_project_file(&empty_project(), &trip).unwrap();
+        let mut slot = project_with_tracks_just_added(folder.path(), 12);
+        host_of(&mut slot)
+            .open_project_file(trip.clone(), &|_| None)
+            .unwrap();
+        assert_eq!(slot.as_ref().unwrap().file_path(), trip);
+        assert_eq!(tracks_saved_in(&folder.path().join("Interview.kadr")), 12);
+    }
+
+    #[test]
+    fn claude_cannot_replace_a_project_whose_changes_cannot_be_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let interview = folder.path().join("Interview.kadr");
+        let trip = folder.path().join("Trip.kadr");
+        write_project_file(&empty_project(), &trip).unwrap();
+        let mut slot = project_with_tracks_just_added(folder.path(), 0);
+        // A folder where the temporary file goes: nothing can be written.
+        std::fs::create_dir(folder.path().join("Interview.kadr.saving")).unwrap();
+        slot.as_mut()
+            .unwrap()
+            .edit(|session, _| session.execute(AddTrack::new(TrackKind::Video, TrackPosition::Top)))
+            .unwrap();
+
+        let mut host = host_of(&mut slot);
+        let refusals = [
+            host.open_project_file(trip, &|_| None),
+            host.create_project(empty_project(), folder.path().join("New.kadr")),
+            host.create_project(empty_project(), interview.clone()),
+        ];
+        assert!(!host.has_opened_a_project);
+        for refusal in refusals {
+            let explanation = refusal.unwrap_err().to_string();
+            assert!(explanation.contains("could not be saved"), "{explanation}");
+        }
+        assert_eq!(slot.as_ref().unwrap().file_path(), interview);
+        assert_eq!(track_count(&slot), 1, "the user's change is still there");
+        assert!(!folder.path().join("New.kadr").exists());
     }
 }

@@ -410,6 +410,13 @@ export const mobileEnglishMessages = {
   "project.deleteHint": "It cannot be brought back. The videos it uses and your exports stay on the phone.",
   "project.keep": "Keep it",
   "project.deleteForGood": "Delete",
+  // Overlays (decision record 0157)
+  "overlay.add": "Overlay",
+  "overlay.addVideoFirst": "Add a video first: an overlay goes on top of it.",
+  "overlay.moveOnTop": "Move on top",
+  "overlay.moveToVideo": "Move to the video",
+  "overlay.subtitlesRemoved": "This clip's subtitles were removed.",
+  "overlay.videoStays": "Its length changes with its speed; the main video stays as it is.",
 } as const;
 
 export type MobileMessageKey = keyof typeof mobileEnglishMessages;

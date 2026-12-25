@@ -40,6 +40,7 @@ use crate::editing::{
     PlacementChoice, ShadowView, SpeedCurveView, TextAnimationsView, TransitionView,
     source_time_map_of,
 };
+use crate::known_files::KnownFiles;
 use crate::sound_view::{BeatsView, SoundEffectView, beats_of, keeps_pitch_of, sound_effects_of};
 
 /// Everything the interface shows about the open project.
@@ -740,21 +741,30 @@ impl CutIndex {
         }
     }
 
-    fn transitions_of(&self, project: &Project, track: &Track, clip: &Clip) -> ClipTransitionsView {
+    /// The transitions of `clip`, on `track`; `previous_clip` is the one before
+    /// it there, touching it or not.
+    fn transitions_of(
+        &self,
+        project: &Project,
+        track: &Track,
+        previous_clip: Option<&Clip>,
+        clip: &Clip,
+        longest: LongestTransitions,
+    ) -> ClipTransitionsView {
         let cut_before = self.by_clip_after.get(&clip.id);
-        let lent_by_previous_clip = cut_before
-            .and_then(|cut| project.require_clip(cut.clip_before_id?).ok())
-            .map_or(0, |(_, previous_clip)| {
-                previous_clip.lent_to_transition.ticks()
-            });
-        let longest = LongestTransitions::of(project, track, clip);
+        let lent_by_previous_clip = previous_clip
+            .filter(|previous| {
+                cut_before.is_some_and(|cut| cut.clip_before_id == Some(previous.id))
+            })
+            .map_or(0, |previous| previous.lent_to_transition.ticks());
         ClipTransitionsView {
             can_have_transitions: reason_clip_takes_no_transition(project, track, clip).is_none(),
             entry: clip.entry_transition.map(TransitionView::of),
             exit: clip.exit_transition.map(TransitionView::of),
             previous_clip_id: cut_before.and_then(|cut| cut.clip_before_id),
             next_clip_id: self.next_clip_by_clip_before.get(&clip.id).copied(),
-            held_frame_ticks: cut_before.map_or(0, |cut| cut.held_frame_duration(project).ticks()),
+            held_frame_ticks: cut_before
+                .map_or(0, |cut| cut.held_frame_duration_under(clip).ticks()),
             handle_ticks: cut_before
                 .and_then(|cut| cut.source_left_after_cut)
                 .map(TimeSpan::ticks),
@@ -783,6 +793,28 @@ pub struct ViewContext<'context> {
     pub undo_label: Option<&'context str>,
     /// Redo label.
     pub redo_label: Option<&'context str>,
+    /// What the disk said of the project's files, for those shown as missing.
+    pub files: &'context KnownFiles,
+}
+
+/// The files the view says are missing or not: those of the media library and of
+/// the colour LUTs.
+pub(crate) fn files_shown_in(project: &Project) -> impl Iterator<Item = &Path> + Clone {
+    let media_files = project
+        .media_assets()
+        .iter()
+        .map(|asset| asset.description.file_path.as_path());
+    let color_luts = project
+        .timeline()
+        .tracks()
+        .iter()
+        .flat_map(Track::clips)
+        .flat_map(|clip| &clip.effects)
+        .filter_map(|effect| match &effect.kind {
+            EffectKind::ColorLut(color_lut) => Some(color_lut.file_path.as_path()),
+            _ => None,
+        });
+    media_files.chain(color_luts)
 }
 
 /// Builds the view of `project`.
@@ -804,17 +836,16 @@ pub fn build_project_view(project: &Project, context: &ViewContext<'_>) -> Proje
         },
         adopts_first_video_format: context.adopts_first_video_format,
         duration_ticks: project.timeline().duration().ticks(),
-        media: project
-            .media_assets()
-            .iter()
-            .map(|media_asset| media_view_of(project, media_asset))
-            .collect(),
+        media: media_views_of(project, context.files),
         tracks: {
             let cut_index = CutIndex::of(project);
             let tracks_with_sound = project.track_ids_with_sound();
             tracks_in_display_order(project)
                 .into_iter()
-                .map(|track| track_view_of(project, track, &cut_index, &tracks_with_sound))
+                .map(|track| {
+                    let clips = clip_views_of(project, track, &cut_index, context.files);
+                    track_view_of(track, clips, &tracks_with_sound)
+                })
                 .collect()
         },
         undo_label: context.undo_label.map(str::to_string),
@@ -842,7 +873,25 @@ pub fn tracks_in_display_order(project: &Project) -> Vec<&Track> {
     video_tracks.chain(audio_tracks).collect()
 }
 
-fn media_view_of(project: &Project, media_asset: &MediaAsset) -> MediaView {
+/// Every media file, with how many clips use it, counted in one pass.
+fn media_views_of(project: &Project, files: &KnownFiles) -> Vec<MediaView> {
+    let mut use_counts: HashMap<MediaAssetId, usize> = HashMap::new();
+    for (_, clip) in project.timeline().all_clips() {
+        if let Some(media_asset_id) = clip.media_asset_id() {
+            *use_counts.entry(media_asset_id).or_default() += 1;
+        }
+    }
+    project
+        .media_assets()
+        .iter()
+        .map(|media_asset| {
+            let use_count = use_counts.get(&media_asset.id).copied().unwrap_or(0);
+            media_view_of(media_asset, use_count, files)
+        })
+        .collect()
+}
+
+fn media_view_of(media_asset: &MediaAsset, use_count: usize, files: &KnownFiles) -> MediaView {
     let description = &media_asset.description;
     MediaView {
         id: media_asset.id,
@@ -858,17 +907,12 @@ fn media_view_of(project: &Project, media_asset: &MediaAsset) -> MediaView {
         height: description.picture_size.map(|size| size.height_in_pixels),
         has_picture: description.has_picture(),
         has_sound: description.has_audio(),
-        use_count: project.clips_using_media_asset(media_asset.id).len(),
-        is_missing: !description.file_path.exists(),
+        use_count,
+        is_missing: !files.state_of(&description.file_path).exists,
     }
 }
 
-fn track_view_of(
-    project: &Project,
-    track: &Track,
-    cut_index: &CutIndex,
-    tracks_with_sound: &[TrackId],
-) -> TrackView {
+fn track_view_of(track: &Track, clips: Vec<ClipView>, tracks_with_sound: &[TrackId]) -> TrackView {
     TrackView {
         id: track.id,
         kind: match track.kind {
@@ -881,12 +925,28 @@ fn track_view_of(
         has_sound: tracks_with_sound.contains(&track.id),
         is_hidden: track.is_hidden,
         subtitle_style: track.subtitle_style.as_ref().map(SubtitleStyleView::of),
-        clips: track
-            .clips()
-            .iter()
-            .map(|clip| clip_view_of(project, track, clip, cut_index))
-            .collect(),
+        clips,
     }
+}
+
+fn clip_views_of(
+    project: &Project,
+    track: &Track,
+    cut_index: &CutIndex,
+    files: &KnownFiles,
+) -> Vec<ClipView> {
+    let mut previous_clip = None;
+    track
+        .clips()
+        .iter()
+        .zip(LongestTransitions::of_track(project, track))
+        .map(|(clip, longest)| {
+            let transitions =
+                cut_index.transitions_of(project, track, previous_clip, clip, longest);
+            previous_clip = Some(clip);
+            clip_view_of(project, track, clip, transitions, files)
+        })
+        .collect()
 }
 
 fn property_view_of(value: &AnimatedValue) -> PropertyView {
@@ -904,7 +964,13 @@ fn property_view_of(value: &AnimatedValue) -> PropertyView {
     }
 }
 
-fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIndex) -> ClipView {
+fn clip_view_of(
+    project: &Project,
+    track: &Track,
+    clip: &Clip,
+    transitions: ClipTransitionsView,
+    files: &KnownFiles,
+) -> ClipView {
     let cue_text = match &clip.content {
         ClipContent::Subtitle(cue) => Some(cue.text.clone()),
         ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Text(_) => None,
@@ -1030,7 +1096,7 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
         text,
         cue_text,
         color_adjustment: first_color_adjustment_of(clip),
-        color_lut: first_color_lut_of(clip),
+        color_lut: first_color_lut_of(clip, files),
         blend_mode: clip.blend_mode.into(),
         background_fill: clip.background_fill.map(background_fill_view_of),
         chroma_key: chroma_key_of(clip),
@@ -1048,7 +1114,7 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
         tracked_blurs: tracked_blurs_of(project, clip),
         stabilization: stabilization_of(project, clip),
         effect_count: clip.effects.len(),
-        transitions: cut_index.transitions_of(project, track, clip),
+        transitions,
         text_animations: match &clip.content {
             ClipContent::Text(text_content) => Some(TextAnimationsView::of(text_content)),
             ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Subtitle(_) => None,
@@ -1354,7 +1420,7 @@ fn chroma_key_of(clip: &Clip) -> Option<ChromaKeyView> {
     })
 }
 
-fn first_color_lut_of(clip: &Clip) -> Option<ColorLutView> {
+fn first_color_lut_of(clip: &Clip, files: &KnownFiles) -> Option<ColorLutView> {
     clip.effects.iter().find_map(|effect| match &effect.kind {
         EffectKind::ColorLut(color_lut) => Some(ColorLutView {
             effect_id: effect.id,
@@ -1365,7 +1431,7 @@ fn first_color_lut_of(clip: &Clip) -> Option<ColorLutView> {
                 |name| name.to_string_lossy().into_owned(),
             ),
             strength: color_lut.strength_fraction,
-            is_missing: !color_lut.file_path.is_file(),
+            is_missing: !files.state_of(&color_lut.file_path).is_file,
         }),
         EffectKind::ColorAdjustment(_)
         | EffectKind::TrackedBlur(_)
