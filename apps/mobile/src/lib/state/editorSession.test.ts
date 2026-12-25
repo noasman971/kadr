@@ -92,6 +92,7 @@ const backend = vi.hoisted(() => ({
     >(),
   cancelRegionTracking: vi.fn<() => Promise<void>>(),
   undo: vi.fn<(openingIdentity: number | null) => Promise<ProjectView>>(),
+  getTimelineSound: vi.fn<(firstSample: number, sampleCount: number) => Promise<Float32Array>>(),
   pickMedia: vi.fn<(kind: PickedKind) => Promise<string | null>>(),
   pickSeveral: vi.fn<(onProgress: (progress: PickProgress) => void) => Promise<PickedFiles>>(),
   createProject: vi.fn<(mediaFileNames: string[]) => Promise<ProjectStarted>>(),
@@ -130,7 +131,6 @@ const backend = vi.hoisted(() => ({
   listMediaVideos: vi.fn<() => Promise<MediaVideo[]>>(),
   renameProject: vi.fn<(fileName: string, newName: string) => Promise<string>>(),
   deleteProject: vi.fn<(fileName: string) => Promise<void>>(),
-  getTimelineSound: vi.fn<(firstSample: number, sampleCount: number) => Promise<Float32Array>>(),
 }));
 
 vi.mock("../api/editorBackend", () => backend);
