@@ -56,9 +56,11 @@ as in a usual `.cube` file.
 | Strong black and white | `strong-black-and-white` | Grey, a strong curve |
 
 They start at 70 %, the two black and white ones at 100 %. The figures were chosen by
-eye on faces of several skin tones, landscapes, a bright room and a street at night,
-one sheet per change (`look_contact_sheet`): a look that turned skin mauve or orange
-was corrected until nobody would say "filter".
+eye, one sheet per change (`look_contact_sheet`), on three photographs of landscapes and
+on drawings: four faces of different skin tones, a bright room, a street at night. No
+photograph of a person was at hand, so the looks are still to be seen on real faces.
+At 70 % no skin turned mauve or orange; at 100 %, *Night* leaves a little mauve in the
+shadows of the darkest one.
 
 **A project holds an ordinary LUT**, `kadr-look-<id>.cube`. The apps write the file into
 their looks folder the first time the look is chosen. No new effect, no new format: an

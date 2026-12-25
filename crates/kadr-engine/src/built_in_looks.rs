@@ -227,8 +227,9 @@ impl ReadyLook {
         entries
     }
 
-    /// What the look does. The figures were chosen by eye, on faces of several
-    /// skin tones, landscapes, a room and a street at night.
+    /// What the look does. The figures were chosen by eye, on photographs of
+    /// landscapes and on drawn faces of several skin tones, a room and a street
+    /// at night (decision record 0158).
     fn recipe(self) -> LookRecipe {
         const PLAIN: LookRecipe = LookRecipe::PLAIN;
         const TONE: ToneCurve = ToneCurve::STRAIGHT;
