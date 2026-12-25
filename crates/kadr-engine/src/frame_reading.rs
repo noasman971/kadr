@@ -1,8 +1,10 @@
 //! Reading a video's frames as the small grey images the analyses work on
 //! (region tracking and stabilisation).
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
+use std::thread;
 
 use kadr_core::media_asset::PictureSize;
 use kadr_core::time::FrameRate;
@@ -20,6 +22,11 @@ pub(crate) enum FrameReadingError {
     Media(#[from] MediaError),
 }
 
+/// How many threads the processor Kadr runs on runs at once.
+pub(crate) fn threads_of_this_processor() -> usize {
+    thread::available_parallelism().map_or(1, NonZeroUsize::get)
+}
+
 /// BT.709 weights of red, green and blue in brightness, for RGBA frames.
 const LUMA_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
@@ -33,16 +40,27 @@ pub(crate) struct FrameReader {
 impl FrameReader {
     /// Opens the video at `video_path`, whose frames follow `frame_rate` and
     /// whose pictures the project describes as `picture_size` (see
-    /// [`MediaBackend::open_video_source_as_described`]). It must be called on the
-    /// thread that reads the frames: a source is not `Send`.
+    /// [`MediaBackend::open_video_source_as_described`]), to decode it on
+    /// `most_threads` threads at most: the user goes on editing during an analysis,
+    /// and a decoder left to itself starts as many threads as the processor runs,
+    /// however many decoders there are. The preview's then waits for its turn, and
+    /// its frames come late (decision record 0079).
+    ///
+    /// It must be called on the thread that reads the frames: a source is not
+    /// `Send`.
     pub(crate) fn open(
         backend: &dyn MediaBackend,
         video_path: &Path,
         frame_rate: FrameRate,
         picture_size: PictureSize,
+        most_threads: NonZeroUsize,
     ) -> Result<Self, MediaError> {
         Ok(Self {
-            source: backend.open_video_source_as_described(video_path, Some(picture_size))?,
+            source: backend.open_video_source_for_analysis(
+                video_path,
+                Some(picture_size),
+                most_threads,
+            )?,
             frame_rate,
         })
     }

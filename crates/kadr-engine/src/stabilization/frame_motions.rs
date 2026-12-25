@@ -40,17 +40,18 @@ use kadr_vision::camera_motion::{CameraMotionEstimator, CameraMotionFrame, Point
 use kadr_vision::{Point, SimilarityTransform};
 
 use super::{StabilizationError, StabilizationRequest};
-use crate::frame_reading::{FrameReader, shrink_brightness_into};
+use crate::frame_reading::{FrameReader, shrink_brightness_into, threads_of_this_processor};
 use crate::region_tracking::TrackingCancellation;
 
 /// How many frames each preparing thread may have ready ahead of the calling
 /// thread: enough to absorb uneven times, few enough to keep the memory small (a
-/// frame made ready takes a megabyte or two).
+/// frame made ready takes 1.7 MB for a 16:9 video, 3.8 MB for a portrait one).
 const FRAMES_READY_AHEAD: usize = 2;
 
 /// A processor that runs at least this many threads at once gets several for each
-/// kind of work.
-const MANY_THREADS: usize = 4;
+/// kind of work. On 4 or 8, the preview's frames took up to twice as long beside
+/// them, for an analysis that ended 10 % sooner (decision record 0079).
+const MANY_THREADS: usize = 12;
 
 /// A decoded picture, or why it could not be read (and then nothing more).
 type DecodedPicture = Result<Arc<VideoFrame>, StabilizationError>;
@@ -59,9 +60,11 @@ type DecodedPicture = Result<Arc<VideoFrame>, StabilizationError>;
 type PreparedFrame = Result<CameraMotionFrame, StabilizationError>;
 
 /// How many threads share the work, besides the calling one and the one that
-/// decodes.
+/// reads the video.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct AnalysisThreads {
+    /// Threads the video's decoder may start.
+    pub(super) decoding: NonZeroUsize,
     /// Threads making frames ready, each on its own frame (at least one).
     pub(super) preparing: usize,
     /// Threads following a part of each frame's points.
@@ -71,24 +74,21 @@ pub(super) struct AnalysisThreads {
 impl AnalysisThreads {
     /// For the processor Kadr runs on.
     pub(super) fn for_this_processor() -> Self {
-        Self::for_processor_running(thread::available_parallelism().map_or(1, NonZeroUsize::get))
+        Self::for_processor_running(threads_of_this_processor())
     }
 
     /// For a processor that runs `thread_count` threads at once.
     ///
-    /// More threads gained nothing measurable on a computer that runs 12 (the
-    /// video's decoding, on every core, is then what takes the time), and the
-    /// user edits while an analysis runs: the preview needs room too.
+    /// The decoder starts half as many: with more, the preview's frames came late
+    /// while the user went on editing. More of the other threads gained nothing
+    /// measurable on a computer that runs 12, where the decoding is what takes the
+    /// time (decision record 0079).
     fn for_processor_running(thread_count: usize) -> Self {
-        if thread_count < MANY_THREADS {
-            return Self {
-                preparing: 1,
-                following: 0,
-            };
-        }
+        let has_many_threads = thread_count >= MANY_THREADS;
         Self {
-            preparing: 2,
-            following: 1,
+            decoding: NonZeroUsize::new(thread_count / 2).unwrap_or(NonZeroUsize::MIN),
+            preparing: if has_many_threads { 2 } else { 1 },
+            following: usize::from(has_many_threads),
         }
     }
 }
@@ -190,13 +190,23 @@ fn start_decoding_and_preparing<'scope>(
             (picture_sender, thread)
         })
         .unzip();
-    scope.spawn(move || decode_pictures(source, frame_indices, &picture_senders, cancellation));
+    scope.spawn(move || {
+        decode_pictures(
+            source,
+            threads.decoding,
+            frame_indices,
+            &picture_senders,
+            cancellation,
+        );
+    });
     preparing_threads
 }
 
-/// Reads the frames in order and hands them over to each of `senders` in turn.
+/// Reads the frames in order, decoded on `most_threads` threads at most, and hands
+/// them over to each of `senders` in turn.
 fn decode_pictures(
     source: MotionSource<'_>,
+    most_threads: NonZeroUsize,
     frame_indices: RangeInclusive<u64>,
     senders: &[SyncSender<DecodedPicture>],
     cancellation: &TrackingCancellation,
@@ -207,6 +217,7 @@ fn decode_pictures(
         &request.video_path,
         request.frame_rate,
         request.picture_size,
+        most_threads,
     );
     let mut reader = match opened {
         Ok(reader) => reader,
@@ -319,18 +330,22 @@ mod tests {
     /// program uses, and more threads than frames ready.
     const THREADS: [AnalysisThreads; 4] = [
         AnalysisThreads {
+            decoding: NonZeroUsize::MIN,
             preparing: 1,
             following: 0,
         },
         AnalysisThreads {
+            decoding: NonZeroUsize::new(6).unwrap(),
             preparing: 2,
             following: 1,
         },
         AnalysisThreads {
+            decoding: NonZeroUsize::new(2).unwrap(),
             preparing: 3,
             following: 4,
         },
         AnalysisThreads {
+            decoding: NonZeroUsize::MIN,
             preparing: 9,
             following: 2,
         },
@@ -422,6 +437,7 @@ mod tests {
             result.unwrap();
             assert_eq!(motions, expected, "{threads:?}");
             assert_eq!(video.frames_read(), 25, "each frame is read once");
+            assert_eq!(video.decoding_threads(), [threads.decoding.get()]);
         }
     }
 
@@ -495,19 +511,27 @@ mod tests {
     }
 
     #[test]
-    fn a_small_processor_gets_fewer_threads() {
-        let one_of_each = AnalysisThreads {
-            preparing: 1,
-            following: 0,
-        };
-        for thread_count in [0, 1, 3] {
+    fn the_preview_keeps_a_share_of_every_processor() {
+        // The threads the processor runs, then those the analysis starts to
+        // decode, prepare and follow.
+        for (processor, decoding, preparing, following) in [
+            (0, 1, 1, 0),
+            (1, 1, 1, 0),
+            (2, 1, 1, 0),
+            (4, 2, 1, 0),
+            (8, 4, 1, 0),
+            (12, 6, 2, 1),
+            (22, 11, 2, 1),
+        ] {
             assert_eq!(
-                AnalysisThreads::for_processor_running(thread_count),
-                one_of_each
+                AnalysisThreads::for_processor_running(processor),
+                AnalysisThreads {
+                    decoding: NonZeroUsize::new(decoding).unwrap(),
+                    preparing,
+                    following,
+                },
+                "{processor} threads"
             );
         }
-        let many = AnalysisThreads::for_processor_running(4);
-        assert!(many.preparing > 1);
-        assert_eq!(many, AnalysisThreads::for_processor_running(64));
     }
 }

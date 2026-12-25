@@ -12,6 +12,7 @@
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::expect_used)]
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -192,7 +193,7 @@ type DrawFrame = dyn Fn(u64) -> Result<VideoFrame, MediaError> + Send + Sync;
 
 /// A video at 30 frames per second whose frames are drawn by the test as they are
 /// read, for the analyses that read a video on several threads: it tells whether
-/// they closed it.
+/// they closed it, and how many decoding threads they asked for.
 pub(crate) struct DrawnVideo {
     draw: Arc<DrawFrame>,
     /// Whether opening it fails.
@@ -204,6 +205,7 @@ pub(crate) struct DrawnVideo {
 struct DrawnVideoCounts {
     open: AtomicUsize,
     frames_read: AtomicUsize,
+    decoding_threads: Mutex<Vec<usize>>,
 }
 
 impl DrawnVideo {
@@ -237,6 +239,19 @@ impl DrawnVideo {
     /// Whether someone still has it open.
     pub(crate) fn is_open(&self) -> bool {
         self.counts.open.load(Ordering::SeqCst) > 0
+    }
+
+    /// How many threads each source opened for an analysis may decode on, the
+    /// fewest first.
+    pub(crate) fn decoding_threads(&self) -> Vec<usize> {
+        let mut thread_counts = self
+            .counts
+            .decoding_threads
+            .lock()
+            .expect("no test thread panicked")
+            .clone();
+        thread_counts.sort_unstable();
+        thread_counts
     }
 
     /// How many frames were read so far, the failed ones included.
@@ -279,6 +294,20 @@ impl MediaBackend for DrawnVideo {
             draw: Arc::clone(&self.draw),
             counts: Arc::clone(&self.counts),
         }))
+    }
+
+    fn open_video_source_for_analysis(
+        &self,
+        file_path: &Path,
+        _: Option<PictureSize>,
+        most_threads: NonZeroUsize,
+    ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        self.counts
+            .decoding_threads
+            .lock()
+            .expect("no test thread panicked")
+            .push(most_threads.get());
+        self.open_video_source(file_path)
     }
 
     fn decode_audio_segment(

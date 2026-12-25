@@ -20,6 +20,7 @@
 //! be `Send`. A video source is not `Send` either: each decoding thread opens
 //! its own.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -34,11 +35,14 @@ use super::{
     FrameRange, ProgressCounter, RegionTrackingError, RegionTrackingRequest, TrackingCancellation,
     TrackingStart, from_tracking_error,
 };
-use crate::frame_reading::{FrameReader, shrink_brightness_compactly, shrink_brightness_into};
+use crate::frame_reading::{
+    FrameReader, shrink_brightness_compactly, shrink_brightness_into, threads_of_this_processor,
+};
 
 /// How many frames a pass may have ready ahead of its tracker: enough to absorb
 /// uneven decoding times (a jump, a large frame), few enough to keep the memory
-/// small (a frame made ready takes a megabyte or two).
+/// small: a frame made ready takes 1.7 MB for a 16:9 video, and 3.8 MB for a
+/// portrait one, whose shrunk pictures are larger (only their width is bounded).
 const FRAMES_READY_AHEAD: usize = 8;
 
 /// How many decoded pictures the forward pass's decoding thread may have
@@ -49,7 +53,8 @@ const PICTURES_DECODED_AHEAD: usize = 2;
 /// The memory a chunk of the backward pass may take. Before each chunk, the
 /// decoder jumps to the keyframe before it and decodes again what lies between:
 /// long chunks jump less often. 64 MiB are 145 frames of a 16:9 video, about 5
-/// seconds; a phone has less memory to spare.
+/// seconds, and 64 frames of a portrait one. A phone has less memory to spare: 72
+/// frames of a 16:9 video, 32 of a portrait one.
 const BACKWARD_CHUNK_IN_BYTES: usize = if cfg!(target_os = "android") {
     32 << 20
 } else {
@@ -195,6 +200,10 @@ pub(super) struct FrameSource<'a> {
     shrink_factor: usize,
     /// How many frames the backward pass reads at once.
     backward_chunk_in_frames: usize,
+    /// How many threads the decoders of both passes share: as many as the processor
+    /// runs. When each one started that many, the preview's slowest frames came a
+    /// third later (decision record 0079).
+    decoding_threads: usize,
 }
 
 impl<'a> FrameSource<'a> {
@@ -209,16 +218,46 @@ impl<'a> FrameSource<'a> {
             request,
             shrink_factor,
             backward_chunk_in_frames: backward_chunk_length(request.picture_size, shrink_factor),
+            decoding_threads: threads_of_this_processor(),
         }
     }
 
-    fn open_reader(&self) -> Result<FrameReader, RegionTrackingError> {
+    fn open_reader(&self, most_threads: NonZeroUsize) -> Result<FrameReader, RegionTrackingError> {
         Ok(FrameReader::open(
             self.backend,
             &self.request.video_path,
             self.request.frame_rate,
             self.request.picture_size,
+            most_threads,
         )?)
+    }
+}
+
+/// How many threads the decoder of each pass may start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DecodingThreads {
+    forward: NonZeroUsize,
+    backward: NonZeroUsize,
+}
+
+impl DecodingThreads {
+    /// Shares `thread_count` between the passes by how many of `frames` each one
+    /// reads: with a selection near an end of the clip, one of them has nearly
+    /// everything to read.
+    ///
+    /// Each one gets half of them at least. A pass with few frames ends soon, and
+    /// its decoder still has to jump: it reads all the frames from the keyframe
+    /// before, during which a stop is not answered.
+    fn shared_by(thread_count: usize, frames: FrameRange) -> Self {
+        let backward_frame_count = frames.selected - frames.first;
+        let backward = (thread_count as u64 * backward_frame_count / frames.count()) as usize;
+        let half_at_least = |share: usize| {
+            NonZeroUsize::new(share.max(thread_count / 2)).unwrap_or(NonZeroUsize::MIN)
+        };
+        Self {
+            forward: half_at_least(thread_count - backward),
+            backward: half_at_least(backward),
+        }
     }
 }
 
@@ -262,13 +301,18 @@ fn run_passes<'scope>(
     let (chunk_sender, chunks) = chunks_decoded_ahead();
     let (forward_preparer, forward_frames) = frames_made_ready_ahead();
     let (backward_preparer, backward_frames) = frames_made_ready_ahead();
+    let threads = DecodingThreads::shared_by(source.decoding_threads, frames);
     // The forward pass reads the selected frame first: both trackers start
     // from it.
-    scope.spawn(move || decode_forwards(source, frames, &picture_sender, shared));
+    scope.spawn(move || {
+        decode_forwards(source, threads.forward, frames, &picture_sender, shared);
+    });
     scope.spawn(move || {
         prepare_pictures(&pictures, source.shrink_factor, &forward_preparer, shared);
     });
-    scope.spawn(move || decode_backwards(source, frames, &chunk_sender, shared));
+    scope.spawn(move || {
+        decode_backwards(source, threads.backward, frames, &chunk_sender, shared);
+    });
     scope.spawn(move || prepare_chunks(&chunks, &backward_preparer, shared));
     let selected_frame = match forward_frames.frames.recv() {
         Ok(frame) => frame?,
@@ -379,15 +423,17 @@ fn track_frames(
     Ok(answers)
 }
 
-/// Reads the selected frame and the ones after it, in order, and hands them
-/// over through `sender`, to be shrunk.
+/// Reads the selected frame and the ones after it, in order, decoded on
+/// `most_threads` threads at most, and hands them over through `sender`, to be
+/// shrunk.
 fn decode_forwards(
     source: FrameSource<'_>,
+    most_threads: NonZeroUsize,
     frames: FrameRange,
     sender: &SyncSender<DecodedPicture>,
     shared: &SharedProgress<'_>,
 ) {
-    let mut reader = match source.open_reader() {
+    let mut reader = match source.open_reader(most_threads) {
         Ok(reader) => reader,
         Err(error) => {
             let _ = sender.send(Err(error));
@@ -465,10 +511,12 @@ fn backward_chunk_length(picture_size: PictureSize, shrink_factor: usize) -> usi
     (BACKWARD_CHUNK_IN_BYTES / image_in_bytes.max(1)).clamp(1, LONGEST_BACKWARD_CHUNK_IN_FRAMES)
 }
 
-/// Reads the frames before the selected one, in chunks each read forwards, the
-/// nearest chunk first, and hands them over through `sender`.
+/// Reads the frames before the selected one, decoded on `most_threads` threads at
+/// most, in chunks each read forwards, the nearest chunk first, and hands them over
+/// through `sender`.
 fn decode_backwards(
     source: FrameSource<'_>,
+    most_threads: NonZeroUsize,
     frames: FrameRange,
     sender: &ChunkSender,
     shared: &SharedProgress<'_>,
@@ -476,7 +524,7 @@ fn decode_backwards(
     if frames.selected == frames.first {
         return;
     }
-    let mut reader = match source.open_reader() {
+    let mut reader = match source.open_reader(most_threads) {
         Ok(reader) => reader,
         Err(error) => {
             let _ = sender.chunks.send(Err(error));
@@ -527,7 +575,7 @@ mod tests {
     use kadr_core::time::{FrameRate, Timestamp};
     use kadr_media::MediaError;
     use kadr_vision::synthetic_scenes::{SceneFrame, SceneObject};
-    use kadr_vision::{RegionTracker, TrackingState};
+    use kadr_vision::{RegionTracker, TrackingState, shrink_factor_for_tracking};
 
     use super::super::TrackingProgress;
     use super::*;
@@ -540,6 +588,9 @@ mod tests {
     /// Fewer frames than the backward pass goes through: it reads several chunks,
     /// the last one shorter.
     const BACKWARD_CHUNK_IN_FRAMES: usize = 30;
+
+    /// The threads both decoders may start together in the tests.
+    const DECODING_THREADS: usize = 8;
 
     const FRAMES: FrameRange = FrameRange {
         first: 3,
@@ -628,6 +679,7 @@ mod tests {
         let request = request();
         let source = FrameSource {
             backward_chunk_in_frames: BACKWARD_CHUNK_IN_FRAMES,
+            decoding_threads: DECODING_THREADS,
             ..FrameSource::new(video, &request, 1)
         };
         let answers = track_both_ways(source, frames, object_region(frames.selected), &mut counter);
@@ -666,6 +718,65 @@ mod tests {
         };
         assert!(was_lost(&backward) && was_lost(&forward));
         assert_eq!(video.frames_read(), 94, "each frame is read once");
+    }
+
+    #[test]
+    fn both_decoders_share_the_threads_of_the_processor() {
+        let video = DrawnVideo::new(|index| Ok(scene_picture(index)));
+        track(&video, FRAMES, None).unwrap();
+        // 22 frames to read forwards, 72 backwards.
+        assert_eq!(video.decoding_threads(), [4, 6]);
+
+        let threads_of = |processor: usize, selected: u64| {
+            let frames = FrameRange {
+                first: 100,
+                selected,
+                last: 399,
+            };
+            let threads = DecodingThreads::shared_by(processor, frames);
+            (threads.forward.get(), threads.backward.get())
+        };
+        for (processor, selected, expected) in [
+            (12, 250, (6, 6)),
+            // Only one pass has frames to read, or nearly.
+            (12, 100, (12, 6)),
+            (12, 101, (12, 6)),
+            (12, 399, (6, 11)),
+            // A small processor: one each at least.
+            (4, 250, (2, 2)),
+            (2, 250, (1, 1)),
+            (1, 250, (1, 1)),
+            (0, 250, (1, 1)),
+        ] {
+            assert_eq!(threads_of(processor, selected), expected, "{processor}");
+        }
+    }
+
+    #[test]
+    fn backward_chunks_are_as_long_as_their_memory_allows() {
+        // The figures of decision record 0079.
+        let (landscape, portrait) = if cfg!(target_os = "android") {
+            (72, 32)
+        } else {
+            (145, 64)
+        };
+        for (width_in_pixels, height_in_pixels, expected_length) in [
+            (1920, 1080, landscape),
+            (3840, 2160, landscape),
+            (1080, 1920, portrait),
+            (2160, 3840, portrait),
+        ] {
+            let size = PictureSize {
+                width_in_pixels,
+                height_in_pixels,
+            };
+            let shrink_factor = shrink_factor_for_tracking(width_in_pixels as usize);
+            assert_eq!(
+                backward_chunk_length(size, shrink_factor),
+                expected_length,
+                "{size:?}"
+            );
+        }
     }
 
     #[test]
