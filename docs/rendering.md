@@ -311,8 +311,9 @@ few milliseconds the first time, then kept.
   sheet.png face.jpg landscape.jpg …` draws every look on the pictures given, `--full`
   at 100 %.
 - **The tiles** (`kadr_engine::look_tiles`): the frame the clip shows at a moment, read
-  small as the preview reads it, with its blurs, crop, mirroring and colour
-  adjustments, then with each look; 240 pixels on the longer side.
+  from its proxy when it is ready, else small as the preview reads it, with its blurs,
+  crop, mirroring and colour adjustments, then with each look; 240 pixels on the longer
+  side.
 
 ### Sharpening, chroma key and vignette
 

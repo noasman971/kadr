@@ -73,8 +73,11 @@ released: a better version gets a new id.
 each look as it starts. Its crop, its mirroring and its colour adjustments are there,
 and **its tracked blurs are drawn on every tile**: a face the edit hides is never shown,
 not even on 80 pixels. The exact frame is read, never the closest keyframe, where the
-blur would be beside the face. One frame is read, small, for the thirteen tiles. They
-follow the playhead once it has rested 0.3 s, one question at a time.
+blur would be beside the face. One frame is read, small, for the thirteen tiles, from
+the video's proxy when it is ready: 4K originals took seconds. They follow the playhead
+once it has rested 0.3 s, one question at a time, and the empty tiles breathe until a
+clip's first pictures come. The project's view does not say where a blur's box is, so
+any change of the project asks again for a clip that has a blur.
 
 **A strength set by hand stays** when another look is chosen; one never touched becomes
 the new look's own.
@@ -83,14 +86,22 @@ the new look's own.
 clips of the same track that show a video or a picture, in one undo step
 (`copySettingsToClips`). They become the same for it: what the clip does not have, they
 lose, so *None* can be given too. Nothing else is copied. On the phone the button says
-*of the video*, since that is the main track; it is not offered on a clip laid over
-the video.
+*Apply to every clip of the video*, since that is the main track; it is not offered on a
+clip laid over the video. On the computer it says *of the track* as soon as several
+tracks show pictures. The notice says how many clips became the same and offers to undo
+it, on the phone too. When they all were already, nothing is recorded and no Undo is
+offered: it would undo the change before.
+
+**Resetting the colours leaves the look.** They are two choices now, each with its own
+*None*; one gesture removed both when a look was a rare `.cube` file.
 
 ## Consequences
 
 - No download, no licence, no word to know. 860 KB of file per look used, none otherwise.
 - Claude sees a ready look as a LUT. Its tools accept its file outside the allowed
   folders, by its name: its colours are no secret. It has no tool to choose one.
+- On the computer the looks take most of the *Colour* tab: they fold, and stay so from
+  one clip to the next. Their strength is above them, in view before any scrolling.
 - A `.cube` file of the user's named `kadr-look-night.cube` is used as it is while it
   exists, and becomes Kadr's *Night* when it is gone.
 - The tiles do not show the sharpening, the vignette, the stabilisation nor the clip's
