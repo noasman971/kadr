@@ -342,21 +342,26 @@ export class EditorSession {
 
   /**
    * What the timeline's speaker shows: whether the sound of the main track's
-   * videos plays or is silenced; `null` when they have none. A project whose
-   * every sound was silenced at once, as the speaker did before, is `silenced` too.
+   * videos plays or is silenced; `null` when they have none. A project with
+   * another sound silenced, as the speaker did before, is `silenced` too.
    */
   get videosSound(): "playing" | "silenced" | null {
     const main = this.view ? mainTrackOf(this.view) : null;
-    if (this.isEverySoundMuted || (main?.hasSound && main.isMuted)) {
+    if (this.isAnotherSoundMuted || (main?.hasSound && main.isMuted)) {
       return "silenced";
     }
     return main?.hasSound ? "playing" : null;
   }
 
-  /** Whether several tracks play sound, and all are muted. */
-  private get isEverySoundMuted(): boolean {
-    const tracks = this.view?.tracks.filter((track) => track.hasSound) ?? [];
-    return tracks.length > 1 && tracks.every((track) => track.isMuted);
+  /**
+   * Whether a track other than the main one has its sound muted: the speaker
+   * muted every track before it silenced the videos alone, and nothing else on
+   * the phone would turn that sound back on.
+   */
+  private get isAnotherSoundMuted(): boolean {
+    const view = this.view;
+    const mainId = view ? mainTrackOf(view)?.id : undefined;
+    return view?.tracks.some((track) => track.id !== mainId && track.hasSound && track.isMuted) ?? false;
   }
 
   /** The selected subtitle cue and its track, when a cue is selected. */
@@ -917,12 +922,12 @@ export class EditorSession {
 
   /**
    * The timeline's speaker: silences the main track's videos, the music and the
-   * sounds playing on, or turns their sound back on; every sound at once when all
-   * of them are silenced, for nothing else on the phone does it.
+   * sounds playing on, or turns their sound back on; every sound at once when
+   * another one is silenced, for nothing else on the phone does it.
    */
   async toggleVideosSound(): Promise<void> {
     const main = this.view ? mainTrackOf(this.view) : null;
-    if (this.isEverySoundMuted) {
+    if (this.isAnotherSoundMuted) {
       await this.edit({ type: "setAllTracksMuted", isMuted: false });
     } else if (main) {
       await this.edit({ type: "setTrackMuted", trackId: main.id, isMuted: !main.isMuted });

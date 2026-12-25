@@ -153,7 +153,7 @@ export const mobileFrenchMessages: MobileMessages = {
   "sounds.emptyField": "Effacer les mots",
   "editor.endWithVideo": "Finir avec la vidéo",
   "editor.silenceVideos": "Couper le son des vidéos",
-  "editor.videosSoundOn": "Remettre le son des vidéos",
+  "editor.turnSoundBackOn": "Remettre le son",
   "editor.sound": "Son",
   "editor.speed": "Vitesse",
   "sound.title": "Son",

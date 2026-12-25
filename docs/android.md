@@ -645,9 +645,10 @@ sound follows a finger along its lane, its handles trim it, and *Split* and
 main-track clip turns the track into a row of blocks, one per clip; the clip
 goes where the finger lets it go (`MoveClipInTrackOrder`, its cues with it). The
 speaker just before the first clip, which slides away with it, silences the videos
-of the main track and leaves the music playing (`setTrackMuted`); in a project whose
-every sound was silenced, as it did before 2026-12-25, a tap turns them all back on
-(`setAllTracksMuted`). Without a sound in the main track's videos there is no speaker.
+of the main track and leaves the music playing (`setTrackMuted`); in a project where
+another track is silenced, as it did to all of them before 2026-12-25, a tap turns every
+sound back on (`setAllTracksMuted`), which nothing else on the phone does. Otherwise,
+without a sound in the main track's videos there is no speaker.
 
 **Music and sounds** ([decision
 0156](decisions/0156-music-and-sound-search.md), "On the phone"): `FindSoundSheet.svelte`

@@ -1746,6 +1746,20 @@ describe("adding media and music", () => {
   it("shows no speaker when the main track has no sound", async () => {
     const session = await sessionWithMusic();
     const view = projectWithMusic(1, 8);
+  it("brings back a music silenced before, under photos or beside a sound added since", async () => {
+    const session = await sessionWithMusic();
+    const silenced = withMuted(projectWithMusic(1, 8), false, true);
+    const photos = silenced.tracks.map((track) => ({ ...track, hasSound: track.kind === "audio" }));
+    const addedSince = { ...projectWithMusic().tracks[1], id: 6, clips: [] } as unknown as ProjectView["tracks"][number];
+    for (const tracks of [photos, [...withMuted(silenced, true, true).tracks, addedSince]]) {
+      backend.openProject.mockResolvedValue({ ...silenced, tracks });
+      await session.openProject("Older.kadr");
+      expect(session.videosSound).toBe("silenced");
+      await session.toggleVideosSound();
+      expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setAllTracksMuted", isMuted: false }, 8);
+    }
+  });
+
     const silentMain = view.tracks.map((track) => ({ ...track, hasSound: track.kind === "audio" }));
     backend.openProject.mockResolvedValue({ ...view, tracks: silentMain });
     await session.openProject("Photos.kadr");

@@ -1667,7 +1667,7 @@
       style:top={`${middleOfMainLane}px`}
       style:left={`${speakerLeft}px`}
       class:silenced={videosSound === "silenced"}
-      aria-label={translate(videosSound === "silenced" ? "editor.videosSoundOn" : "editor.silenceVideos")}
+      aria-label={translate(videosSound === "silenced" ? "editor.turnSoundBackOn" : "editor.silenceVideos")}
       onclick={() => void editorSession.toggleVideosSound()}
     >
       <Icon name={videosSound === "silenced" ? "volumeOff" : "volume"} size={20} />

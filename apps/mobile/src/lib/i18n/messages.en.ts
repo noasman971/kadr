@@ -154,7 +154,7 @@ export const mobileEnglishMessages = {
   "sounds.emptyField": "Clear the words",
   "editor.endWithVideo": "End with the video",
   "editor.silenceVideos": "Silence the videos",
-  "editor.videosSoundOn": "Turn the videos' sound back on",
+  "editor.turnSoundBackOn": "Turn the sound back on",
   "editor.sound": "Sound",
   "editor.speed": "Speed",
   "sound.title": "Sound",
