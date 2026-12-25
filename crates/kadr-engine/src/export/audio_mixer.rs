@@ -10,26 +10,39 @@
 //!
 //! A few threads make the clips' sounds ahead, in the order of the timeline, and
 //! [`TimelineSound::take_until`] mixes them a second at a time, waiting only for
-//! the clips it needs (decision record 0075). The clips are added in the order
-//! of their tracks, sample by sample: the sums, and so the sound, are the same
-//! to the bit however the threads run. A clip's sound is always decoded whole:
-//! an AAC file read in parts does not give exactly the same samples.
+//! what it needs (decision record 0075). The clips are added in the order of
+//! their tracks, sample by sample: the sums, and so the sound, are the same to the
+//! bit however the threads run.
+//!
+//! A clip's sound is always decoded in one go, from its start to its end: an AAC
+//! file read in parts does not give exactly the same samples. But it is handed to
+//! the mix a second at a time, as it is decoded, and forgotten as it is mixed. On a
+//! computer, the decoding of a long clip waits for the mix once it is a minute
+//! ahead: an hour of music never sits whole in the memory. Only the clips whose
+//! decoded sound is changed afterwards (backwards, speed curves, sound effects)
+//! are made whole first.
+//!
+//! The threads stop at the next second they decode when the mix does. When there is
+//! nothing to make yet, they read a moment of the files heard later: a damaged one
+//! stops the export as it starts, not once it is nearly over.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, Scope};
 use std::time::Duration;
 
-use kadr_core::clip::Clip;
+use kadr_core::clip::{Clip, PlaybackSpeed};
 use kadr_core::project::Project;
-use kadr_core::time::Timestamp;
+use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_media::audio_buffer::{STEREO_CHANNEL_COUNT, sample_index_at, span_of_sample_count};
-use kadr_media::{AudioBuffer, MediaBackend, MediaError};
+use kadr_media::{AudioBuffer, AudioSegmentRequest, MediaBackend, MediaError};
 
 use super::{ExportCancellation, ExportError};
 use crate::clip_sound::{ClipSoundRecipe, clip_sound_recipe};
 
-/// The most clips whose sound is made at once.
+/// The most clips whose sound is made at once, those that wait for the mix aside.
 const MOST_SOUNDS_MADE_AT_ONCE: usize = if cfg!(target_os = "android") { 2 } else { 4 };
 
 /// How far ahead of the mix the clips' sounds are made, in samples per channel.
@@ -37,6 +50,10 @@ const MOST_SOUNDS_MADE_AT_ONCE: usize = if cfg!(target_os = "android") { 2 } els
 struct Lookahead {
     /// How long the sounds made and not mixed yet may last together.
     longest_sound_ahead: usize,
+    /// How much of one clip's sound may be decoded and not mixed yet before its
+    /// decoding waits; `None` when it never does. A phone's decoder must not: left
+    /// alone for a while, it is taken for one that stopped working.
+    longest_ahead_of_a_clip: Option<usize>,
     /// A clip starting at most this long after what the mix waits for has its
     /// sound made whatever is ahead already: a long clip would otherwise only be
     /// decoded once the export stands still.
@@ -47,16 +64,17 @@ impl Lookahead {
     /// Five minutes of sound on a computer (115 MB), one on a phone.
     fn at_rate(sample_rate: u32) -> Self {
         let minute = 60 * sample_rate as usize;
+        let is_phone = cfg!(target_os = "android");
         Self {
-            longest_sound_ahead: if cfg!(target_os = "android") {
-                minute
-            } else {
-                5 * minute
-            },
+            longest_sound_ahead: if is_phone { minute } else { 5 * minute },
+            longest_ahead_of_a_clip: (!is_phone).then_some(minute),
             needed_soon: minute,
         }
     }
 }
+
+/// How much of a file is read to see whether it can be, before its turn.
+const LENGTH_CHECKED: TimeSpan = TimeSpan::from_milliseconds(200);
 
 /// How often a wait for a clip's sound looks at the cancellation.
 const CANCELLATION_CHECK_INTERVAL: Duration = Duration::from_millis(100);
@@ -70,8 +88,13 @@ struct HeardClip<'project> {
 }
 
 impl HeardClip<'_> {
+    /// Its length, in samples per channel.
+    fn length(&self) -> usize {
+        self.recipe.samples_per_channel()
+    }
+
     fn end_sample(&self) -> usize {
-        self.first_sample + self.recipe.samples_per_channel()
+        self.first_sample + self.length()
     }
 }
 
@@ -94,14 +117,31 @@ fn heard_clips(project: &Project) -> Vec<HeardClip<'_>> {
         .collect()
 }
 
-/// Where the sound of a clip is.
-#[derive(Clone)]
-enum ClipSound {
-    /// Not made yet, or being made.
-    ToCome,
-    Ready(Arc<AudioBuffer>),
-    /// Mixed to its end, and forgotten.
-    Mixed,
+/// The sound of a clip, made from its start on and mixed from its start on.
+#[derive(Default)]
+struct ClipSound {
+    /// The samples (interleaved) made and not mixed yet.
+    samples: VecDeque<f32>,
+    /// How many samples (per channel) were made, those mixed already included.
+    made_until_sample: usize,
+    /// Nothing more will be made.
+    is_finished: bool,
+}
+
+impl ClipSound {
+    /// How many samples (per channel) wait for the mix.
+    fn length_ahead(&self) -> usize {
+        self.samples.len() / STEREO_CHANNEL_COUNT
+    }
+}
+
+/// What a thread that makes the sounds does next.
+#[derive(Debug, PartialEq)]
+enum Work {
+    /// Makes the sound of this clip.
+    MakeSound(usize),
+    /// Makes sure the file of this clip can be read.
+    CheckFile(usize),
 }
 
 /// What the threads that make the sounds and the one that mixes them share.
@@ -113,7 +153,9 @@ struct Workshop<'project> {
     order_of_making: Vec<usize>,
     lookahead: Lookahead,
     state: Mutex<WorkshopState>,
-    /// Told of every change of `state`.
+    /// Set with `state` locked, looked at without it while a sound is made.
+    has_stopped: AtomicBool,
+    /// Told of every change of `state` and `has_stopped`.
     has_changed: Condvar,
 }
 
@@ -122,28 +164,37 @@ struct WorkshopState {
     sounds: Vec<ClipSound>,
     /// How many clips of `order_of_making` were started.
     started_clip_count: usize,
-    /// How many samples (per channel) the sounds started and not mixed yet last.
+    /// For each file, the place of its first clip in `order_of_making`, the
+    /// farthest at the end: the files to check when there is no sound to make.
+    files_to_check: Vec<usize>,
+    /// The room (in samples per channel) of the sounds started and not mixed yet.
     samples_ahead: usize,
-    /// The mix waits for the clips that start before this sample.
+    /// The mix waits for the sounds that play before this sample.
     needed_until_sample: usize,
     /// The first sound that could not be made.
     failure: Option<MediaError>,
-    has_stopped: bool,
 }
 
 impl<'project> Workshop<'project> {
     fn new(clips: Vec<HeardClip<'project>>, lookahead: Lookahead) -> Self {
         let mut order_of_making: Vec<usize> = (0..clips.len()).collect();
         order_of_making.sort_by_key(|&index| clips[index].first_sample);
+        let mut files_seen = HashSet::new();
+        let files_to_check = (0..clips.len())
+            .filter(|&place| {
+                files_seen.insert(&clips[order_of_making[place]].recipe.decoding.file_path)
+            })
+            .collect();
         Self {
             state: Mutex::new(WorkshopState {
-                sounds: vec![ClipSound::ToCome; clips.len()],
+                sounds: clips.iter().map(|_| ClipSound::default()).collect(),
                 started_clip_count: 0,
+                files_to_check,
                 samples_ahead: 0,
                 needed_until_sample: 0,
                 failure: None,
-                has_stopped: false,
             }),
+            has_stopped: AtomicBool::new(false),
             has_changed: Condvar::new(),
             clips,
             order_of_making,
@@ -157,70 +208,195 @@ impl<'project> Workshop<'project> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn wait_for_a_change<'state>(
+        &self,
+        state: MutexGuard<'state, WorkshopState>,
+    ) -> MutexGuard<'state, WorkshopState> {
+        self.has_changed
+            .wait(state)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn has_stopped(&self) -> bool {
+        self.has_stopped.load(Ordering::Relaxed)
+    }
+
+    /// Has the threads end, at the next second of sound they decode.
+    fn stop(&self) {
+        let state = self.state();
+        self.has_stopped.store(true, Ordering::Relaxed);
+        drop(state);
+        self.has_changed.notify_all();
+    }
+
+    /// Whether the decoding of `clip` waits for the mix when it is far ahead: it
+    /// then has a thread of its own, or the clips it plays with would wait too.
+    fn waits_for_the_mix(&self, clip: &HeardClip<'_>) -> bool {
+        self.lookahead
+            .longest_ahead_of_a_clip
+            .is_some_and(|longest| clip.length() > longest)
+            && !clip.recipe.processes_the_decoded_sound()
+    }
+
+    /// How many samples (per channel) of `clip` are held at most.
+    fn room_for(&self, clip: &HeardClip<'_>) -> usize {
+        match self.lookahead.longest_ahead_of_a_clip {
+            Some(longest) if self.waits_for_the_mix(clip) => longest,
+            _ => clip.length(),
+        }
+    }
+
     /// Makes sounds until none is left to make or the mix stops: the work of one
     /// thread.
-    fn make_sounds(&self, backend: &dyn MediaBackend) {
-        // A sound that panics must not leave the mix waiting for it.
+    fn make_sounds<'scope>(
+        &'scope self,
+        scope: &'scope Scope<'scope, '_>,
+        backend: &'scope dyn MediaBackend,
+    ) {
+        while let Some(work) = self.next_work() {
+            match work {
+                Work::MakeSound(clip_index) if self.waits_for_the_mix(&self.clips[clip_index]) => {
+                    scope.spawn(move || {
+                        self.do_or_stop(|| self.make_sound(clip_index, backend));
+                    });
+                }
+                Work::MakeSound(clip_index) => {
+                    self.do_or_stop(|| self.make_sound(clip_index, backend));
+                }
+                Work::CheckFile(clip_index) => {
+                    self.do_or_stop(|| check_file_of(&self.clips[clip_index].recipe, backend));
+                }
+            }
+        }
+    }
+
+    /// Does `work`; if it fails, or panics, the mix stops too.
+    fn do_or_stop(&self, work: impl FnOnce() -> Result<(), MediaError>) {
+        // Work that panics must not leave the mix waiting for it.
         let _stop_on_panic = StopWhenDropped {
             workshop: self,
             only_on_panic: true,
         };
-        while let Some(clip_index) = self.start_next_clip() {
-            let made = self.clips[clip_index].recipe.render(backend);
-            let mut state = self.state();
-            match made {
-                Ok(sound) => state.sounds[clip_index] = ClipSound::Ready(Arc::new(sound)),
-                Err(error) => {
-                    state.failure.get_or_insert(error);
-                    state.has_stopped = true;
-                }
-            }
-            drop(state);
-            self.has_changed.notify_all();
+        if let Err(error) = work() {
+            self.state().failure.get_or_insert(error);
+            self.stop();
         }
     }
 
-    /// The next clip to make the sound of, once there is room for it or the mix
-    /// waits for it; `None` when there is nothing more to do.
-    fn start_next_clip(&self) -> Option<usize> {
+    /// What to do next, waited for. `None` when nothing is left to do.
+    fn next_work(&self) -> Option<Work> {
         let mut state = self.state();
-        loop {
-            if state.has_stopped {
-                return None;
+        while !self.has_stopped() && state.started_clip_count < self.clips.len() {
+            if let Some(work) = self.work_there_is(&mut state) {
+                return Some(work);
             }
-            let &clip_index = self.order_of_making.get(state.started_clip_count)?;
-            let clip = &self.clips[clip_index];
-            let length = clip.recipe.samples_per_channel();
-            if clip.first_sample < state.needed_until_sample + self.lookahead.needed_soon
-                || state.samples_ahead + length <= self.lookahead.longest_sound_ahead
-            {
-                state.started_clip_count += 1;
-                state.samples_ahead += length;
-                return Some(clip_index);
-            }
-            state = self
-                .has_changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
+            state = self.wait_for_a_change(state);
         }
+        None
     }
 
-    /// Lets the threads end after the sounds they are making.
-    fn stop(&self) {
-        self.state().has_stopped = true;
+    /// What can be done now: the sound of the next clip, if there is room for it or
+    /// the mix waits for it, or else a file to check.
+    fn work_there_is(&self, state: &mut WorkshopState) -> Option<Work> {
+        let &clip_index = self.order_of_making.get(state.started_clip_count)?;
+        let clip = &self.clips[clip_index];
+        let room = self.room_for(clip);
+        if clip.first_sample < state.needed_until_sample + self.lookahead.needed_soon
+            || state.samples_ahead + room <= self.lookahead.longest_sound_ahead
+        {
+            state.started_clip_count += 1;
+            state.samples_ahead += room;
+            return Some(Work::MakeSound(clip_index));
+        }
+        // The files of the clips started are read with their sounds.
+        state
+            .files_to_check
+            .pop_if(|place| *place >= state.started_clip_count)
+            .map(|place| Work::CheckFile(self.order_of_making[place]))
+    }
+
+    /// Makes the sound of a clip, unless the mix stops meanwhile.
+    fn make_sound(&self, clip_index: usize, backend: &dyn MediaBackend) -> Result<(), MediaError> {
+        let recipe = &self.clips[clip_index].recipe;
+        if recipe.processes_the_decoded_sound() {
+            if let Some(sound) = recipe.render_while(backend, &|| !self.has_stopped())? {
+                let length = sound.samples_per_channel();
+                let mut state = self.state();
+                state.sounds[clip_index].samples = sound.into_interleaved_samples().into();
+                state.sounds[clip_index].made_until_sample = length;
+            }
+        } else {
+            let second = recipe.decoding.output_sample_rate_in_hertz as usize;
+            let mut decoded = Vec::with_capacity((second + 1) * STEREO_CHANNEL_COUNT);
+            backend.stream_audio_segment_while(&recipe.decoding, &mut |samples| {
+                decoded.extend_from_slice(samples);
+                if decoded.len() < second * STEREO_CHANNEL_COUNT {
+                    ControlFlow::Continue(())
+                } else {
+                    self.hand_over(clip_index, &mut decoded)
+                }
+            })?;
+            // Stopped or not, nothing follows.
+            let _ = self.hand_over(clip_index, &mut decoded);
+        }
+        self.state().sounds[clip_index].is_finished = true;
         self.has_changed.notify_all();
+        Ok(())
     }
 
-    /// The sounds of `clips_needed`, waited for. All the clips that start before
-    /// `needed_until_sample` are among them, or already mixed.
-    fn wait_for(
+    /// Gives the mix the next samples of a clip, and empties `samples`. Waits
+    /// before that, if the mix has enough of them.
+    fn hand_over(&self, clip_index: usize, samples: &mut Vec<f32>) -> ControlFlow<()> {
+        if samples.is_empty() {
+            return ControlFlow::Continue(());
+        }
+        let clip = &self.clips[clip_index];
+        let mut state = self.state();
+        while !self.has_stopped() && self.has_enough_of(clip_index, &state) {
+            state = self.wait_for_a_change(state);
+        }
+        if self.has_stopped() {
+            return ControlFlow::Break(());
+        }
+        let sound = &mut state.sounds[clip_index];
+        if sound.made_until_sample == 0 {
+            // All it will ever hold (the pieces are all about as long), rather than
+            // twice that as it grows.
+            let longest_held = self.room_for(clip) * STEREO_CHANNEL_COUNT + 2 * samples.len();
+            let whole_length = clip.length() * STEREO_CHANNEL_COUNT;
+            sound.samples.reserve_exact(longest_held.min(whole_length));
+        }
+        sound.made_until_sample += samples.len() / STEREO_CHANNEL_COUNT;
+        sound.samples.extend(samples.iter());
+        samples.clear();
+        drop(state);
+        self.has_changed.notify_all();
+        ControlFlow::Continue(())
+    }
+
+    /// Whether the decoding of a clip is so far ahead that it waits. Never while
+    /// the mix waits for it.
+    fn has_enough_of(&self, clip_index: usize, state: &WorkshopState) -> bool {
+        let clip = &self.clips[clip_index];
+        let sound = &state.sounds[clip_index];
+        self.waits_for_the_mix(clip)
+            && sound.length_ahead() >= self.room_for(clip)
+            && clip.first_sample + sound.made_until_sample >= state.needed_until_sample
+    }
+
+    /// What each of `clips_needed` plays between two samples of the timeline
+    /// (interleaved), waited for and taken out. They are taken in order, from each
+    /// clip's start: the first samples held are those that play first. All the
+    /// clips that start before `end_sample` are among them, or already mixed.
+    fn take_sounds(
         &self,
         clips_needed: &[usize],
-        needed_until_sample: usize,
+        first_sample: usize,
+        end_sample: usize,
         cancellation: &ExportCancellation,
-    ) -> Result<Vec<Arc<AudioBuffer>>, ExportError> {
+    ) -> Result<Vec<Vec<f32>>, ExportError> {
         let mut state = self.state();
-        state.needed_until_sample = needed_until_sample;
+        state.needed_until_sample = end_sample;
         self.has_changed.notify_all();
         loop {
             if let Some(error) = state.failure.take() {
@@ -229,17 +405,16 @@ impl<'project> Workshop<'project> {
             if cancellation.is_cancelled() {
                 return Err(ExportError::Cancelled);
             }
-            let ready: Vec<Arc<AudioBuffer>> = clips_needed
-                .iter()
-                .filter_map(|&index| match &state.sounds[index] {
-                    ClipSound::Ready(sound) => Some(Arc::clone(sound)),
-                    ClipSound::ToCome | ClipSound::Mixed => None,
-                })
-                .collect();
-            if ready.len() == clips_needed.len() {
-                return Ok(ready);
+            let are_ready = clips_needed.iter().all(|&index| {
+                let sound = &state.sounds[index];
+                let clip = &self.clips[index];
+                let needed_until = end_sample.min(clip.end_sample()) - clip.first_sample;
+                sound.is_finished || sound.made_until_sample >= needed_until
+            });
+            if are_ready {
+                break;
             }
-            if state.has_stopped {
+            if self.has_stopped() {
                 // A thread panicked: its panic goes on where it is joined.
                 return Err(ExportError::Cancelled);
             }
@@ -248,15 +423,31 @@ impl<'project> Workshop<'project> {
                 .wait_timeout(state, CANCELLATION_CHECK_INTERVAL)
                 .unwrap_or_else(PoisonError::into_inner);
         }
+        let taken = clips_needed
+            .iter()
+            .map(|&index| {
+                let clip = &self.clips[index];
+                let length =
+                    end_sample.min(clip.end_sample()) - first_sample.max(clip.first_sample);
+                let samples = &mut state.sounds[index].samples;
+                let taken_length = (length * STEREO_CHANNEL_COUNT).min(samples.len());
+                let taken = samples.drain(..taken_length).collect();
+                if clip.end_sample() <= end_sample {
+                    self.forget(index, &mut state);
+                }
+                taken
+            })
+            .collect();
+        drop(state);
+        // There is room for more.
+        self.has_changed.notify_all();
+        Ok(taken)
     }
 
-    /// Forgets the sound of a clip mixed to its end, which makes room for others.
-    fn forget(&self, clip_index: usize) {
-        let mut state = self.state();
-        state.sounds[clip_index] = ClipSound::Mixed;
-        state.samples_ahead -= self.clips[clip_index].recipe.samples_per_channel();
-        drop(state);
-        self.has_changed.notify_all();
+    /// Frees the memory of a clip mixed to its end, which makes room for others.
+    fn forget(&self, clip_index: usize, state: &mut WorkshopState) {
+        state.sounds[clip_index].samples = VecDeque::new();
+        state.samples_ahead -= self.room_for(&self.clips[clip_index]);
     }
 }
 
@@ -319,22 +510,21 @@ impl TimelineSound<'_, '_> {
                 clips[index].first_sample < end_sample && first_sample < clips[index].end_sample()
             })
             .collect();
-        let sounds = self
-            .workshop
-            .wait_for(&clips_needed, end_sample, self.cancellation)?;
+        let sounds = self.workshop.take_sounds(
+            &clips_needed,
+            first_sample,
+            end_sample,
+            self.cancellation,
+        )?;
         let mut mix = vec![0.0; (end_sample - first_sample) * STEREO_CHANNEL_COUNT];
-        for (&index, sound) in clips_needed.iter().zip(sounds) {
+        for (&index, sound) in clips_needed.iter().zip(&sounds) {
             add_clip_sound(
                 &mut mix,
                 first_sample,
                 &clips[index],
-                &sound,
+                sound,
                 self.sample_rate,
             );
-            drop(sound);
-            if clips[index].end_sample() <= end_sample {
-                self.workshop.forget(index);
-            }
         }
         // Kept between −1 and 1, to avoid wrap-around noise when encoding.
         self.mixed
@@ -344,31 +534,27 @@ impl TimelineSound<'_, '_> {
     }
 }
 
-/// Adds the part of a clip's sound that plays during `mix` (interleaved, from
-/// sample `first_sample` of the timeline) with its (possibly animated) volume.
+/// Adds `sound`, the part of a clip's sound that plays during `mix` (both
+/// interleaved, the mix from sample `first_sample` of the timeline), with the
+/// clip's (possibly animated) volume.
 fn add_clip_sound(
     mix: &mut [f32],
     first_sample: usize,
     heard_clip: &HeardClip<'_>,
-    sound: &AudioBuffer,
+    sound: &[f32],
     sample_rate: u32,
 ) {
-    if sound.sample_rate_in_hertz() != sample_rate {
-        return;
-    }
     let gain = clip_gain(heard_clip.clip, sample_rate);
     let clip_start = heard_clip.first_sample;
     // Where the mix starts in the clip, and the clip in the mix: one is zero.
     let first_clip_sample = first_sample.saturating_sub(clip_start);
     let first_mix_sample = clip_start.saturating_sub(first_sample);
     let (mix_frames, _) = mix.as_chunks_mut::<STEREO_CHANNEL_COUNT>();
-    let (sound_frames, _) = sound
-        .interleaved_samples()
-        .as_chunks::<STEREO_CHANNEL_COUNT>();
+    let (sound_frames, _) = sound.as_chunks::<STEREO_CHANNEL_COUNT>();
     let frames = mix_frames
         .iter_mut()
         .skip(first_mix_sample)
-        .zip(sound_frames.iter().skip(first_clip_sample));
+        .zip(sound_frames);
     for (offset, (mixed, samples)) in frames.enumerate() {
         let gain = gain(first_clip_sample + offset);
         for (mixed, sample) in mixed.iter_mut().zip(samples) {
@@ -415,7 +601,7 @@ fn with_sound_made_ahead<Answer>(
             only_on_panic: false,
         };
         for _ in 0..thread_count {
-            scope.spawn(|| workshop.make_sounds(backend));
+            scope.spawn(|| workshop.make_sounds(scope, backend));
         }
         use_sound(&mut TimelineSound {
             workshop: &workshop,
@@ -426,6 +612,26 @@ fn with_sound_made_ahead<Answer>(
             mixed_until_sample: 0,
         })
     })
+}
+
+/// Reads a moment of a clip's file, and fails as making its sound would.
+fn check_file_of(recipe: &ClipSoundRecipe, backend: &dyn MediaBackend) -> Result<(), MediaError> {
+    let decoding = &recipe.decoding;
+    let source_end = decoding
+        .source_end
+        .min(decoding.source_start + LENGTH_CHECKED);
+    let sample_rate = decoding.output_sample_rate_in_hertz;
+    let length = source_end
+        .span_since(decoding.source_start)
+        .unwrap_or(TimeSpan::ZERO);
+    backend
+        .decode_audio_segment(&AudioSegmentRequest {
+            source_end,
+            speed: PlaybackSpeed::NORMAL,
+            output_samples_per_channel: sample_index_at(Timestamp::ZERO + length, sample_rate),
+            ..decoding.clone()
+        })
+        .map(drop)
 }
 
 /// Fails as the export would at the clip's turn when a file is not there.
@@ -512,7 +718,14 @@ mod tests {
         being_decoded: AtomicUsize,
         most_decoded_at_once: AtomicUsize,
         decoded: AtomicUsize,
+        /// How many samples (per channel) were handed over a piece at a time.
+        streamed_sample_count: AtomicUsize,
+        /// How long each of those pieces takes to decode.
+        piece_takes: Duration,
     }
+
+    /// The length of the pieces a file is handed over in: a compressed frame.
+    const PIECE: usize = 1_024;
 
     /// A repeatable value between −1 and 1 for a sample of a file.
     fn noise_at(file_path: &Path, sample: usize) -> f32 {
@@ -561,6 +774,28 @@ mod tests {
                 })
                 .collect();
             Ok(AudioBuffer::from_interleaved_stereo(SAMPLE_RATE, samples))
+        }
+
+        fn stream_audio_segment_while(
+            &self,
+            request: &AudioSegmentRequest,
+            on_samples: &mut dyn FnMut(&[f32]) -> ControlFlow<()>,
+        ) -> Result<(), MediaError> {
+            let whole = self.decode_audio_segment(request)?;
+            for piece in whole
+                .interleaved_samples()
+                .chunks(PIECE * STEREO_CHANNEL_COUNT)
+            {
+                self.streamed_sample_count
+                    .fetch_add(piece.len() / STEREO_CHANNEL_COUNT, Ordering::SeqCst);
+                if !self.piece_takes.is_zero() {
+                    thread::sleep(self.piece_takes);
+                }
+                if on_samples(piece).is_break() {
+                    break;
+                }
+            }
+            Ok(())
         }
 
         fn create_export_sink(
@@ -825,50 +1060,226 @@ mod tests {
         // Room for three sounds, or two after what the mix waits for.
         let lookahead = Lookahead {
             longest_sound_ahead: 3 * 4_800,
+            longest_ahead_of_a_clip: None,
             needed_soon: 2 * 4_800,
         };
         let workshop = Workshop::new(heard_clips(session.project()), lookahead);
         let start_all_there_is_room_for = || {
             let mut started = Vec::new();
-            loop {
-                let state = workshop.state();
-                let next = state.started_clip_count;
-                let has_room = state.samples_ahead + 4_800 <= lookahead.longest_sound_ahead
-                    || next * 4_800 < state.needed_until_sample + lookahead.needed_soon;
-                drop(state);
-                if next == sounds.len() || !has_room {
-                    return started;
-                }
-                started.extend(workshop.start_next_clip());
+            while let Some(Work::MakeSound(clip_index)) =
+                workshop.work_there_is(&mut workshop.state())
+            {
+                started.push(clip_index);
             }
+            started
         };
+        let forget = |clip_index| workshop.forget(clip_index, &mut workshop.state());
         assert_eq!(start_all_there_is_room_for(), [0, 1, 2]);
         workshop.state().needed_until_sample = 3 * 4_800;
         assert_eq!(start_all_there_is_room_for(), [3, 4]);
-        workshop.forget(0);
-        workshop.forget(1);
+        forget(0);
+        forget(1);
         assert!(start_all_there_is_room_for().is_empty());
-        workshop.forget(2);
+        forget(2);
         assert_eq!(start_all_there_is_room_for(), [5]);
+    }
+
+    #[test]
+    fn files_heard_later_are_checked_when_there_is_no_room_for_a_sound() {
+        let sounds: Vec<SoundOnTrack> = ["a.wav", "b.wav", "c.wav", "b.wav", "d.wav", "c.wav"]
+            .into_iter()
+            .zip(0..)
+            .map(|(file, index)| (file, 0, index * 100, 100))
+            .collect();
+        let session = project_playing(&sounds);
+        let lookahead = Lookahead {
+            longest_sound_ahead: 2 * 4_800,
+            longest_ahead_of_a_clip: None,
+            needed_soon: 0,
+        };
+        let workshop = Workshop::new(heard_clips(session.project()), lookahead);
+        let mut state = workshop.state();
+        let work: Vec<_> = std::iter::from_fn(|| workshop.work_there_is(&mut state)).collect();
+        // The files of the first two clips are read with their sounds. The others
+        // are checked once each, where they are first heard, the farthest first.
+        assert_eq!(
+            work,
+            [
+                Work::MakeSound(0),
+                Work::MakeSound(1),
+                Work::CheckFile(4),
+                Work::CheckFile(2),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_damaged_file_heard_much_later_stops_the_mix_as_it_starts() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut sounds: Vec<SoundOnTrack> = (0..20)
+            .map(|index| ("a.wav", 0, index * 400, 400))
+            .collect();
+        sounds.push(("damaged.wav", 0, 8_000, 400));
+        let session = project_with_files_in(folder.path(), &sounds);
+        let backend = NoiseFiles {
+            damaged: Some("damaged.wav"),
+            ..NoiseFiles::default()
+        };
+        let lookahead = Lookahead {
+            longest_sound_ahead: 19_200,
+            longest_ahead_of_a_clip: None,
+            needed_soon: 0,
+        };
+        let result = with_sound_made_ahead(
+            session.project(),
+            &backend,
+            &ExportCancellation::new(),
+            lookahead,
+            |sound| {
+                // Nothing more is taken than the first clip: the damaged file's turn
+                // never comes.
+                let deadline = std::time::Instant::now() + Duration::from_secs(60);
+                while !sound.workshop.has_stopped() && std::time::Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                sound.take_until(100)
+            },
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("damaged.wav"), "{error}");
     }
 
     #[test]
     fn a_mix_with_nothing_ahead_still_ends() {
         let session = project_playing(&OVERLAPPING_SOUNDS);
         let backend = NoiseFiles::default();
-        let nothing_ahead = Lookahead {
-            longest_sound_ahead: 0,
-            needed_soon: 0,
-        };
+        let expected = mixed_clip_after_clip(session.project(), &backend);
+        // The sounds made whole, or their decoding waiting for the mix at each piece.
+        for longest_ahead_of_a_clip in [None, Some(0)] {
+            let nothing_ahead = Lookahead {
+                longest_sound_ahead: 0,
+                longest_ahead_of_a_clip,
+                needed_soon: 0,
+            };
+            let taken = with_sound_made_ahead(
+                session.project(),
+                &backend,
+                &ExportCancellation::new(),
+                nothing_ahead,
+                |sound| sound.take_until(usize::MAX),
+            )
+            .unwrap();
+            assert!(
+                bits_of(taken.interleaved_samples()) == bits_of(expected.interleaved_samples())
+            );
+        }
+    }
+
+    /// Two seconds of a clip may be ahead of the mix.
+    const TWO_SECONDS_AHEAD: Lookahead = Lookahead {
+        longest_sound_ahead: 10 * SAMPLE_RATE as usize,
+        longest_ahead_of_a_clip: Some(2 * SAMPLE_RATE as usize),
+        needed_soon: 2 * SAMPLE_RATE as usize,
+    };
+
+    #[test]
+    fn the_decoding_of_a_long_clip_waits_for_the_mix() {
+        // More long clips together than there are threads, a short one under them,
+        // one exactly as long as what may be ahead, and one that starts later.
+        let sounds: Vec<SoundOnTrack> = vec![
+            ("a.wav", 0, 0, 12_000),
+            ("b.wav", 1, 0, 9_000),
+            ("c.wav", 2, 0, 12_000),
+            ("d.wav", 3, 0, 12_000),
+            ("e.wav", 4, 0, 12_345),
+            ("f.wav", 5, 0, 400),
+            ("g.wav", 6, 0, 2_000),
+            ("h.wav", 0, 12_000, 7_000),
+        ];
+        let session = project_playing(&sounds);
+        let backend = NoiseFiles::default();
+        let expected = mixed_clip_after_clip(session.project(), &backend);
+        let second = SAMPLE_RATE as usize;
         let taken = with_sound_made_ahead(
             session.project(),
             &backend,
             &ExportCancellation::new(),
-            nothing_ahead,
+            TWO_SECONDS_AHEAD,
+            |sound| {
+                let mut taken = Vec::new();
+                for end in (1..=19).map(|index| index * second) {
+                    taken.extend_from_slice(sound.take_until(end)?.interleaved_samples());
+                    // Each clip may hold a piece more than what it waits at.
+                    let state = sound.workshop.state();
+                    for held in &state.sounds {
+                        assert!(held.length_ahead() <= 3 * second + PIECE);
+                        assert!(held.samples.capacity() <= 5 * second * STEREO_CHANNEL_COUNT);
+                    }
+                }
+                Ok(taken)
+            },
+        )
+        .unwrap();
+        assert!(bits_of(&taken) == bits_of(expected.interleaved_samples()));
+    }
+
+    #[test]
+    fn clips_as_long_as_what_may_be_ahead_leave_threads_for_the_others() {
+        // As many of them as there are threads would keep every other one waiting.
+        let names = ["a.wav", "b.wav", "c.wav", "d.wav", "e.wav", "f.wav"];
+        let sounds: Vec<SoundOnTrack> = names
+            .into_iter()
+            .enumerate()
+            .map(|(track, name)| (name, track, 0, 2_000))
+            .collect();
+        let session = project_playing(&sounds);
+        let backend = NoiseFiles::default();
+        let taken = with_sound_made_ahead(
+            session.project(),
+            &backend,
+            &ExportCancellation::new(),
+            TWO_SECONDS_AHEAD,
             |sound| sound.take_until(usize::MAX),
         )
         .unwrap();
         let expected = mixed_clip_after_clip(session.project(), &backend);
         assert!(bits_of(taken.interleaved_samples()) == bits_of(expected.interleaved_samples()));
+    }
+
+    #[test]
+    fn a_cancelled_mix_leaves_a_long_clip_where_it_is() {
+        // Decoded in the pool, then on a thread that waits for the mix.
+        for longest_ahead_of_a_clip in [None, Some(2 * SAMPLE_RATE as usize)] {
+            let session = project_playing(&[("a.wav", 0, 0, 60_000)]);
+            let backend = NoiseFiles {
+                piece_takes: Duration::from_millis(1),
+                ..NoiseFiles::default()
+            };
+            let cancellation = ExportCancellation::new();
+            let lookahead = Lookahead {
+                longest_ahead_of_a_clip,
+                ..TWO_SECONDS_AHEAD
+            };
+            let result = with_sound_made_ahead(
+                session.project(),
+                &backend,
+                &cancellation,
+                lookahead,
+                |sound| {
+                    // As a cancel does while the file is being decoded.
+                    while backend.streamed_sample_count.load(Ordering::SeqCst) == 0 {
+                        thread::yield_now();
+                    }
+                    cancellation.cancel();
+                    sound.take_until(usize::MAX)
+                },
+            );
+            assert!(matches!(result, Err(ExportError::Cancelled)));
+            let streamed = backend.streamed_sample_count.load(Ordering::SeqCst);
+            assert!(
+                streamed < 60 * SAMPLE_RATE as usize,
+                "the whole clip was decoded after the cancel"
+            );
+        }
     }
 }

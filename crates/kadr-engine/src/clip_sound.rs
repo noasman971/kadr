@@ -24,6 +24,8 @@
 //! decoded is made in parts for playback (`sound_parts.rs`). A clip played
 //! backwards without sound has none.
 
+use std::ops::ControlFlow;
+
 use kadr_core::clip::{Clip, ClipContent, MediaSegment, PlaybackSpeed};
 use kadr_core::project::Project;
 use kadr_core::time::{TICKS_PER_SECOND, TimeSpan, Timestamp};
@@ -90,13 +92,47 @@ impl ClipSoundRecipe {
         Ok(self.process(decoded))
     }
 
+    /// The sound [`Self::render`] makes, or `None` as soon as `keep_going` says
+    /// no: it is asked at each piece decoded, then before each step of the
+    /// processing.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the sound cannot be decoded.
+    pub(crate) fn render_while(
+        &self,
+        backend: &dyn MediaBackend,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<Option<AudioBuffer>, MediaError> {
+        let length = self.decoding.output_samples_per_channel * STEREO_CHANNEL_COUNT;
+        let mut samples = Vec::with_capacity(length);
+        backend.stream_audio_segment_while(&self.decoding, &mut |decoded| {
+            samples.extend_from_slice(decoded);
+            if keep_going() {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        })?;
+        if !keep_going() {
+            return Ok(None);
+        }
+        let sample_rate = self.decoding.output_sample_rate_in_hertz;
+        let as_played = self.retimed(AudioBuffer::from_interleaved_stereo(sample_rate, samples));
+        Ok(keep_going().then(|| self.effects.apply(as_played)))
+    }
+
     /// Processes sound decoded with [`Self::decoding`].
     pub(crate) fn process(&self, decoded: AudioBuffer) -> AudioBuffer {
-        let as_played = match &self.retiming {
+        self.effects.apply(self.retimed(decoded))
+    }
+
+    /// The decoded sound as the clip plays it, before its effects.
+    fn retimed(&self, decoded: AudioBuffer) -> AudioBuffer {
+        match &self.retiming {
             Some(retiming) => retiming.apply(&decoded),
             None => decoded,
-        };
-        self.effects.apply(as_played)
+        }
     }
 }
 
