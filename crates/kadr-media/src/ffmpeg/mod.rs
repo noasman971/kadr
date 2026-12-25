@@ -13,6 +13,7 @@ mod display_matrix;
 mod export_capabilities;
 mod known_files;
 mod mp4_sink;
+mod passed_frames;
 mod picture_conversion;
 mod probe;
 mod sound_filters;

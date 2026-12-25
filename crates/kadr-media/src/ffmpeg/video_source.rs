@@ -8,7 +8,9 @@
 //! pictures are read for ([`ReadingPurpose`]).
 //!
 //! The source always keeps one decoded frame ahead (`upcoming_frame`): that is how
-//! it knows the current frame is still the one on screen.
+//! it knows the current frame is still the one on screen. In a preview that steps
+//! back, it also keeps the frames passed (`passed_frames.rs`): the next steps back need
+//! no jump.
 //!
 //! Under a finger or a mouse that slides fast, the exact frame does not show: a
 //! *quick picture* is the keyframe itself, one picture decoded instead of a whole
@@ -28,6 +30,7 @@ use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 
 use super::known_files::{StreamKind, open_stream};
+use super::passed_frames::PassedFrames;
 use super::picture_conversion::PictureConverter;
 use super::time_conversion::{
     frame_time_on_grid, frame_time_rounding, microseconds_from_timestamp,
@@ -58,6 +61,17 @@ const SHORTEST_JUMP_AHEAD_IN_AN_ORIGINAL: TimeSpan = TimeSpan::from_milliseconds
 /// frame: a step of the fastest playback (133 ms) and a little more.
 const LONGEST_STEP_AHEAD: TimeSpan = TimeSpan::from_milliseconds(200);
 
+/// The longest move back that counts as stepping back: the next one probably goes back
+/// too, and the frames passed are worth keeping.
+const LONGEST_STEP_BACK: TimeSpan = TimeSpan::from_milliseconds(2_000);
+
+/// Whether going from `previous_time` to `source_time` is stepping back.
+fn is_step_back(previous_time: Option<Timestamp>, source_time: Timestamp) -> bool {
+    previous_time
+        .and_then(|previous_time| previous_time.span_since(source_time))
+        .is_some_and(|distance| distance > TimeSpan::ZERO && distance <= LONGEST_STEP_BACK)
+}
+
 /// What a file's pictures are read for. The frame given for a time is the same for all
 /// three; how it is reached, and its size, are not (decision record 0078).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +90,14 @@ impl ReadingPurpose {
         match self {
             Self::WholePictures | Self::Preview { .. } => DecoderThreading::Frames,
             Self::Proxy => DecoderThreading::Slices,
+        }
+    }
+
+    /// Whether someone may step back, frame by frame.
+    fn may_step_back(self) -> bool {
+        match self {
+            Self::WholePictures => false,
+            Self::Preview { .. } | Self::Proxy => true,
         }
     }
 
@@ -140,10 +162,28 @@ const JUMP_MARGINS: [TimeSpan; 5] = [
 
 /// A frame decoded from the file, converted to an upright [`VideoFrame`] only
 /// when it is shown.
-struct DecodedFrame {
-    source_time: Timestamp,
-    raw_picture: ffmpeg::frame::Video,
-    converted_picture: Option<Arc<VideoFrame>>,
+pub(super) struct DecodedFrame {
+    pub(super) source_time: Timestamp,
+    pub(super) raw_picture: ffmpeg::frame::Video,
+    pub(super) converted_picture: Option<Arc<VideoFrame>>,
+}
+
+impl DecodedFrame {
+    /// The picture, converted and turned upright the first time.
+    fn converted_with(
+        &mut self,
+        converter: &mut PictureConverter,
+        orientation: PictureOrientation,
+        file_path: &Path,
+    ) -> Result<Arc<VideoFrame>, MediaError> {
+        if let Some(converted_picture) = &self.converted_picture {
+            return Ok(Arc::clone(converted_picture));
+        }
+        let stored_picture = converter.convert(&self.raw_picture, file_path)?;
+        let converted_picture = Arc::new(turned_upright(stored_picture, orientation));
+        self.converted_picture = Some(Arc::clone(&converted_picture));
+        Ok(converted_picture)
+    }
 }
 
 /// The keyframe given last by `quick_frame_near`.
@@ -172,7 +212,13 @@ pub(crate) struct FfmpegVideoFrameSource {
     picture_converter: PictureConverter,
     is_still_image: bool,
     end_of_file_reached: bool,
-    /// The frame on screen at the last requested time.
+    /// The frames before `current_frame`, kept only since a step back.
+    passed_frames: PassedFrames,
+    keeps_passed_frames: bool,
+    /// The moment of the last frame asked for, to tell a step back from a jump.
+    last_asked_time: Option<Timestamp>,
+    /// The frame the decoder has reached: the one on screen at the last requested time,
+    /// or a later one when that time was a step back.
     current_frame: Option<DecodedFrame>,
     /// The frame after `current_frame`, already decoded.
     upcoming_frame: Option<DecodedFrame>,
@@ -223,6 +269,9 @@ impl FfmpegVideoFrameSource {
             picture_converter: purpose.picture_converter(),
             is_still_image,
             end_of_file_reached: false,
+            passed_frames: PassedFrames::default(),
+            keeps_passed_frames: false,
+            last_asked_time: None,
             current_frame: None,
             upcoming_frame: None,
             quick_picture: None,
@@ -298,6 +347,7 @@ impl FfmpegVideoFrameSource {
             .map_err(|error| decoding_failure(&self.file_path, "jumping to a keyframe", error))?;
         self.decoder.flush();
         self.end_of_file_reached = false;
+        self.passed_frames.clear();
         self.current_frame = None;
         self.upcoming_frame = None;
         self.must_jump = false;
@@ -403,6 +453,11 @@ impl FfmpegVideoFrameSource {
                     self.upcoming_frame = Some(upcoming_frame);
                     return Ok(());
                 }
+                if self.keeps_passed_frames
+                    && let Some(passed_frame) = self.current_frame.take()
+                {
+                    self.passed_frames.keep(passed_frame, &upcoming_frame);
+                }
                 self.current_frame = Some(upcoming_frame);
             }
             match self.decode_next_frame()? {
@@ -440,14 +495,16 @@ impl FfmpegVideoFrameSource {
             self.decoder.send_packet(&packet).is_ok() && self.decoder.send_eof().is_ok();
         let decoded_frame = is_decoding.then(|| self.frame_ready()).flatten();
         self.decoder.flush();
-        let Some(decoded_frame) = decoded_frame.filter(|frame| frame.source_time <= source_time)
+        let Some(mut decoded_frame) =
+            decoded_frame.filter(|frame| frame.source_time <= source_time)
         else {
             return Ok(None);
         };
-        self.current_frame = Some(decoded_frame);
-        let converted = self.current_frame_converted(source_time);
-        self.current_frame = None;
-        let picture = converted?;
+        let picture = decoded_frame.converted_with(
+            &mut self.picture_converter,
+            self.orientation,
+            &self.file_path,
+        )?;
         self.quick_picture = Some(QuickPicture {
             packet_time,
             picture: Arc::clone(&picture),
@@ -469,30 +526,52 @@ impl FfmpegVideoFrameSource {
         &mut self,
         source_time: Timestamp,
     ) -> Result<Arc<VideoFrame>, MediaError> {
-        let file_path = self.file_path.clone();
         let current_frame = self.current_frame.as_mut().ok_or_else(|| {
             decoding_failure(
-                &file_path,
+                &self.file_path,
                 &format!("reading the frame at {source_time}"),
                 "the file has no frame there",
             )
         })?;
-        if let Some(converted_picture) = &current_frame.converted_picture {
-            return Ok(Arc::clone(converted_picture));
+        current_frame.converted_with(
+            &mut self.picture_converter,
+            self.orientation,
+            &self.file_path,
+        )
+    }
+
+    /// The frame on screen at `source_time` when it is one of those just passed. The
+    /// decoder stays where it is, ready to go on from the current frame.
+    fn passed_frame_converted(
+        &mut self,
+        source_time: Timestamp,
+    ) -> Option<Result<Arc<VideoFrame>, MediaError>> {
+        let is_before_current_frame = self
+            .current_frame
+            .as_ref()
+            .is_some_and(|current_frame| source_time < current_frame.source_time);
+        if !is_before_current_frame {
+            return None;
         }
-        let stored_picture = self
-            .picture_converter
-            .convert(&current_frame.raw_picture, &file_path)?;
-        let converted_picture = Arc::new(turned_upright(stored_picture, self.orientation));
-        current_frame.converted_picture = Some(Arc::clone(&converted_picture));
-        Ok(converted_picture)
+        let passed_frame = self.passed_frames.frame_on_screen_at(source_time)?;
+        Some(passed_frame.converted_with(
+            &mut self.picture_converter,
+            self.orientation,
+            &self.file_path,
+        ))
     }
 }
 
 impl VideoFrameSource for FfmpegVideoFrameSource {
     fn frame_at(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+        let previous_time = self.last_asked_time.replace(source_time);
+        if let Some(passed_frame) = self.passed_frame_converted(source_time) {
+            return passed_frame;
+        }
         if !self.current_frame_covers(source_time) {
             if self.needs_seek_to(source_time) {
+                self.keeps_passed_frames =
+                    self.purpose.may_step_back() && is_step_back(previous_time, source_time);
                 self.jump_to(source_time)?;
             } else {
                 self.decode_forward_to(source_time)?;
@@ -507,8 +586,10 @@ impl VideoFrameSource for FfmpegVideoFrameSource {
             || self.current_frame_covers(source_time)
             || self.is_a_few_frames_ahead(source_time);
         if !is_exact_as_quick
+            && !self.passed_frames.has_frame_on_screen_at(source_time)
             && let Some(keyframe) = self.keyframe_decoded_alone_near(source_time)?
         {
+            self.last_asked_time = Some(source_time);
             return Ok(keyframe);
         }
         self.frame_at(source_time)
@@ -518,6 +599,53 @@ impl VideoFrameSource for FfmpegVideoFrameSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
+
+    #[test]
+    fn passed_frames_are_kept_only_while_a_preview_steps_back() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("video.mp4");
+        let duration = TimeSpan::from_whole_seconds(6);
+        write_test_video(
+            &crate::FfmpegBackend::new().unwrap(),
+            &TestVideoDescription {
+                output_path: path.clone(),
+                width_in_pixels: 320,
+                height_in_pixels: 240,
+                frame_rate: FrameRate::FPS_30,
+                duration,
+                audio_sample_rate_in_hertz: 48_000,
+                sound: BeepPattern::every_second(
+                    1_000.0,
+                    0.5,
+                    duration,
+                    TimeSpan::from_milliseconds(100),
+                ),
+            },
+        )
+        .unwrap();
+        let kept_after = |purpose: ReadingPurpose, frames: &[u64]| {
+            let mut source = FfmpegVideoFrameSource::open(&path, purpose, None).unwrap();
+            for &frame in frames {
+                let moment = FrameRate::FPS_30.timestamp_of_frame(frame);
+                source.frame_at(moment).unwrap();
+            }
+            source.passed_frames.len()
+        };
+        let preview = ReadingPurpose::Preview {
+            sufficient_longer_side: 1920,
+        };
+        // In order, then a jump forwards.
+        assert_eq!(kept_after(preview, &[0, 1, 2, 3, 40, 170]), 0);
+        // One step back, then others: those since the keyframe before are ready.
+        assert!(kept_after(preview, &[40, 39]) > 0);
+        assert!(kept_after(preview, &[40, 39, 38, 37]) > 0);
+        // A jump gives them back, whatever its direction.
+        assert_eq!(kept_after(preview, &[40, 39, 170]), 0);
+        assert_eq!(kept_after(preview, &[170, 169, 20]), 0);
+        // An export never keeps any.
+        assert_eq!(kept_after(ReadingPurpose::WholePictures, &[40, 39, 38]), 0);
+    }
 
     #[test]
     fn keyframe_spacing_is_the_longest_distance_seen() {
