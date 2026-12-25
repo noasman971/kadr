@@ -398,6 +398,11 @@ fn an_export_that_holds_copies_can_be_copied_again() {
         {
             continue;
         }
+        // Of what Android's own HEVC encoder writes, only the first picture stands alone:
+        // nothing can be copied after a cut.
+        if cfg!(target_os = "android") && codec == VideoCodec::Hevc {
+            continue;
+        }
         let video = folder.path().join(format!("{codec:?}.mp4"));
         write_video(&video, SIZE, codec, 0);
         let mut editing = Editing::on_canvas(SIZE);
