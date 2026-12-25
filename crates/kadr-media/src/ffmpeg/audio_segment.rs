@@ -37,6 +37,7 @@ use ffmpeg_next::{Rational, Rescale, Rounding};
 use kadr_core::clip::PlaybackSpeed;
 use kadr_core::time::{TimeSpan, Timestamp};
 
+use super::sound_filters::new_sound_filter_graph;
 use super::stream_choice::read_only_stream;
 use super::time_conversion::{
     microseconds_from_timestamp, seconds_for_filter_argument, timestamp_from_stream_units,
@@ -432,7 +433,7 @@ fn build_filter_graph(
 ) -> Result<ffmpeg::filter::Graph, MediaError> {
     let filter_failure =
         |error: ffmpeg::Error| decoding_failure(file_path, "preparing the sound filters", error);
-    let mut filter_graph = ffmpeg::filter::Graph::new();
+    let mut filter_graph = new_sound_filter_graph();
 
     let channel_layout = decoder.channel_layout();
     let channel_layout_bits = if channel_layout.bits() == 0 {
