@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
   import type { CopiedSetting } from "../../api/types";
-  import { hasOtherClipsToChange } from "../../color/readyLooks";
+  import { hasOtherClipsToChange, hasSeveralPictureTracks } from "../../color/readyLooks";
   import { t } from "../../i18n/i18n.svelte";
   import { editor } from "../../state/editor.svelte";
   import Button from "../../ui/Button.svelte";
@@ -23,5 +23,7 @@
 </script>
 
 {#if hasOtherClipsToChange(editor.view, clipId)}
-  <Button title={t("looks.onEveryClipHint")} onclick={copy}>{t("looks.onEveryClip")}</Button>
+  <Button title={t("looks.onEveryClipHint")} onclick={copy}>
+    {t(hasSeveralPictureTracks(editor.view) ? "looks.onEveryClipOfTrack" : "looks.onEveryClip")}
+  </Button>
 {/if}

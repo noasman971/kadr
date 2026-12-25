@@ -1,11 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RgbaPicture } from "../api/binaryMessages";
-import type { ColorLutView } from "../api/types";
+import type { ClipView, ColorLutView, CopiedSetting, ProjectView } from "../api/types";
 import { englishMessages as en } from "../i18n/messages.en";
 import { frenchMessages as fr } from "../i18n/messages.fr";
-import { LookTileLoader, type LookTilesWanted } from "./lookTiles";
-import { LOOK_TILES, chosenTileOf, isLookMissing, lookNameKey, lookTileProportion, readyLookOf } from "./readyLooks";
+import { LookTileLoader, lookTilesWanted, type LookTilesWanted } from "./lookTiles";
+import {
+  LOOK_TILES,
+  chosenTileOf,
+  copiedMessageKey,
+  hasSeveralPictureTracks,
+  isLookMissing,
+  lookNameKey,
+  lookTileProportion,
+  readyLookOf,
+} from "./readyLooks";
 
 function lut(filePath: string, isMissing = false): ColorLutView {
   return { effectId: 1, filePath, fileName: "", strength: 0.7, isMissing, isEnabled: true };
@@ -36,10 +45,60 @@ describe("ready looks", () => {
   });
 
   it("are shown on tiles with the picture's proportions, within reason", () => {
-    expect(lookTileProportion({ width: 160, height: 120 })).toBeCloseTo(4 / 3);
-    expect(lookTileProportion({ width: 240, height: 135 })).toBeCloseTo(4 / 3);
-    expect(lookTileProportion({ width: 135, height: 240 })).toBeCloseTo(3 / 4);
-    expect(lookTileProportion({ width: 100, height: 100 })).toBe(1);
+    const proportion = (width: number, height: number, crop: object = {}) =>
+      lookTileProportion(
+        { media: [{ id: 4, width, height }] } as unknown as ProjectView,
+        { mediaId: 4, crop: { left: 0, top: 0, right: 0, bottom: 0, ...crop } } as unknown as ClipView,
+      );
+    expect(proportion(1600, 1200)).toBeCloseTo(4 / 3);
+    expect(proportion(1920, 1080)).toBeCloseTo(4 / 3);
+    expect(proportion(1080, 1920)).toBeCloseTo(3 / 4);
+    expect(proportion(2000, 1000, { left: 0.25, right: 0.25 })).toBe(1);
+  });
+});
+
+describe("on every clip", () => {
+  it("says what was given, or that nothing had to change", () => {
+    const said = (setting: CopiedSetting, clipCount: number, changedClipCount: number) =>
+      copiedMessageKey({ type: "settingsCopied", setting, clipCount, changedClipCount });
+    expect(said("look", 1, 1)).toBe("looks.copied.look.one");
+    expect(said("color", 4, 2)).toBe("looks.copied.color.many");
+    expect(said("background", 4, 0)).toBe("looks.copied.background.already");
+  });
+
+  it("is of one track when several show videos or pictures", () => {
+    const track = (...kinds: string[]) => ({ clips: kinds.map((kind) => ({ kind })) });
+    const view = (...tracks: unknown[]) => ({ tracks }) as unknown as ProjectView;
+    expect(hasSeveralPictureTracks(view(track("text"), track("video", "image"), track("audio")))).toBe(false);
+    expect(hasSeveralPictureTracks(view(track("image"), track("video")))).toBe(true);
+    expect(hasSeveralPictureTracks(null)).toBe(false);
+  });
+});
+
+describe("what the tiles show", () => {
+  const clip = (changes: object = {}) =>
+    ({ id: 2, kind: "video", startTicks: 100, durationTicks: 50, colorLut: null, trackedBlurs: [], ...changes }) as unknown as ClipView;
+  const wanted = (revision: number, changes?: object, playheadTicks = 120) =>
+    lookTilesWanted({ openingIdentity: 7, revision } as ProjectView, clip(changes), playheadTicks);
+
+  it("does not change with the look, nor with another clip", () => {
+    expect(wanted(2, { colorLut: lut("C:/looks/film.cube") })).toEqual(wanted(1));
+    expect(wanted(2, { crop: { left: 0.1 } })).not.toEqual(wanted(1));
+  });
+
+  it("changes with the project when a blur hides something: the view does not say where", () => {
+    // The box placed by hand on this frame was moved: the clip's view is the same.
+    const trackedBlurs = [{ handPlacedBoxes: [{ timeTicks: 120 }] }];
+    expect(wanted(2, { trackedBlurs })).not.toEqual(wanted(1, { trackedBlurs }));
+  });
+
+  it("is the same picture at any moment for a photo and a held frame, and never off the clip", () => {
+    for (const kind of ["image", "freezeFrame"]) {
+      expect(wanted(1, { kind }, 140)).toEqual(wanted(1, { kind }, 120));
+    }
+    expect(wanted(1, {}, 140).timeTicks).toBe(140);
+    expect(wanted(1, {}, 0).timeTicks).toBe(100);
+    expect(wanted(1, {}, 900).timeTicks).toBe(149);
   });
 });
 
@@ -90,6 +149,38 @@ describe("LookTileLoader", () => {
     expect(ask).toHaveBeenLastCalledWith(at(0, 2));
     await answer(1, picture(2));
     expect(show).toHaveBeenLastCalledWith(picture(2));
+  });
+
+  it("shows what it asked although the playhead went on, unless the clip changed", async () => {
+    const { tiles, ask, show, answer } = loader();
+    tiles.want(at(0));
+    tiles.want(at(5));
+    await answer(0, picture(1));
+    expect(show).toHaveBeenLastCalledWith(picture(1));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ask).toHaveBeenLastCalledWith(at(5));
+    // A blur added meanwhile: these pictures lack it.
+    tiles.want({ ...at(5), pictureKey: "blurred" });
+    await answer(1, picture(2));
+    expect(show).toHaveBeenLastCalledWith(picture(1));
+  });
+
+  it("says when a clip's first pictures are on their way, and that none come after a failure", async () => {
+    const coming: boolean[] = [];
+    const ask = vi.fn().mockResolvedValueOnce(picture(1)).mockResolvedValueOnce(picture(2)).mockRejectedValueOnce(new Error("no picture"));
+    const tiles = new LookTileLoader(ask, () => {}, (areComing) => coming.push(areComing));
+    tiles.want(at(0));
+    expect(coming).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coming.at(-1)).toBe(false);
+    // The pictures there stay until the next ones.
+    tiles.want(at(1));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(coming.filter(Boolean)).toHaveLength(1);
+    tiles.want(at(0, 2));
+    expect(coming.at(-1)).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coming.at(-1)).toBe(false);
   });
 
   it("asks nothing more once stopped", async () => {

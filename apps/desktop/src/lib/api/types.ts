@@ -1340,7 +1340,10 @@ export type EditNotice =
       /** The other clips of a track became like one of them (`editing/copied_settings.rs`). */
       type: "settingsCopied";
       setting: CopiedSetting;
+      /** How many other clips there are. */
       clipCount: number;
+      /** How many of them were not like it already: with none, there is no step to undo. */
+      changedClipCount: number;
     }
   | {
       type: "subtitlesTranscribed";

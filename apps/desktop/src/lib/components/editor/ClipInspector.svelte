@@ -176,10 +176,8 @@
     }
   }
   const colorSettings: ColorSettings = $derived(colorSettingsOf(clip));
-  /** Whether any colour setting is on (Reset turns them all off). */
-  const isColorTouched = $derived(
-    clip.colorAdjustment !== null || clip.colorLut !== null || clip.sharpen !== null || clip.vignette !== null,
-  );
+  /** Whether any colour setting is on (Reset turns them all off, and leaves the look). */
+  const isColorTouched = $derived(clip.colorAdjustment !== null || clip.sharpen !== null || clip.vignette !== null);
 
   let textArea: HTMLTextAreaElement | undefined = $state();
   let draftText = $state("");

@@ -1,7 +1,7 @@
 // Kadr's own looks in both apps (decision record 0158): their names, what tells
 // one from a `.cube` file of the user's, and which clips *On every clip* changes.
 
-import type { ClipView, ColorLutView, CopiedSetting, ProjectView } from "../api/types";
+import type { ClipView, ColorLutView, EditNotice, ProjectView } from "../api/types";
 import type { MessageKey } from "../i18n/messages.en";
 
 /** The looks, in the order of the tiles and of the back end's pictures (`ReadyLook::ALL`; a Rust test compares them). */
@@ -52,9 +52,19 @@ export function isLookMissing(lut: ColorLutView): boolean {
   return lut.isMissing && readyLookOf(lut) === null;
 }
 
-/** A tile's width over its height: the picture's own, between a standing and a lying 4:3. */
-export function lookTileProportion(picture: { width: number; height: number } | undefined): number {
-  return picture ? Math.min(4 / 3, Math.max(3 / 4, picture.width / picture.height)) : 1;
+/**
+ * A tile's width over its height: that of the clip's picture without what its
+ * crop removes, between a standing and a lying 4:3. Told by the project, not by the
+ * pictures: the tiles do not move under the finger when they come.
+ */
+export function lookTileProportion(view: ProjectView | null, clip: ClipView): number {
+  const media = view?.media.find(({ id }) => id === clip.mediaId);
+  if (!media?.width || !media.height) {
+    return 1;
+  }
+  const { left, top, right, bottom } = clip.crop;
+  const proportion = (media.width * (1 - left - right)) / (media.height * (1 - top - bottom));
+  return Math.min(4 / 3, Math.max(3 / 4, proportion));
 }
 
 function showsAPicture(clip: ClipView): boolean {
@@ -67,7 +77,15 @@ export function hasOtherClipsToChange(view: ProjectView | null, clipId: number):
   return track?.clips.some((clip) => clip.id !== clipId && showsAPicture(clip)) ?? false;
 }
 
-/** The words saying that `setting` was given to `clipCount` other clips. */
-export function copiedMessageKey(setting: CopiedSetting, clipCount: number): MessageKey {
+/** Whether several tracks show videos or pictures: *every clip* is then only every clip of one. */
+export function hasSeveralPictureTracks(view: ProjectView | null): boolean {
+  return (view?.tracks.filter(({ clips }) => clips.some(showsAPicture)).length ?? 0) > 1;
+}
+
+/** The words saying what *On every clip* did, or that the other clips were like this one already. */
+export function copiedMessageKey({ setting, clipCount, changedClipCount }: Extract<EditNotice, { type: "settingsCopied" }>): MessageKey {
+  if (changedClipCount === 0) {
+    return `looks.copied.${setting}.already`;
+  }
   return `looks.copied.${setting}.${clipCount === 1 ? "one" : "many"}`;
 }
