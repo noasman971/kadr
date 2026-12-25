@@ -22,27 +22,23 @@ use crate::media_workers::{
 const LARGEST_PREVIEW_SIDE_IN_PIXELS: u32 = 3840;
 
 /// The preview frame of the open project at `time_ticks`, fitting `max_width × max_height`.
-/// `for_playback` asks for one of the next frames of playback, rendered in the
-/// order asked; otherwise the frame replaces every frame still waiting
-/// (decision record 0131).
+/// `kind` says how it waits for its turn: one of the next frames of playback is
+/// rendered in the order asked, any other replaces every frame still waiting
+/// (decision record 0131), and a quick one may show a video without a proxy a
+/// little early (decision record 0077).
 #[tauri::command]
 pub async fn render_preview_frame(
     state: State<'_, AppState>,
     time_ticks: u64,
     max_width: u32,
     max_height: u32,
-    for_playback: bool,
+    kind: PreviewFrameKind,
 ) -> CommandResult<Response> {
     let project = state.with_open_project(|open_project| Ok(open_project.snapshot()))?;
     let timeline_time = Timestamp::from_ticks(time_ticks);
     state
         .proxies
         .prefer_videos_shown_at(&project, timeline_time);
-    let kind = if for_playback {
-        PreviewFrameKind::Playback
-    } else {
-        PreviewFrameKind::Still
-    };
     let answer = state.preview.request_frame(
         project,
         timeline_time,

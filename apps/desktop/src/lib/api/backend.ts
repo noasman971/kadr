@@ -28,6 +28,7 @@ import type {
   ImportResponse,
   LoudnessReport,
   NormalizeLoudnessResponse,
+  PreviewFrameKind,
   ProjectFormatChoice,
   ProjectView,
   ProxyCacheCleared,
@@ -104,21 +105,23 @@ export const backend = {
   fontFaces: (family: string) => invoke<FontFacesView>("font_faces", { family }),
 
   /**
-   * The preview frame at `timeTicks`. A playback frame (`forPlayback`) waits
-   * behind the frames asked before it; any other replaces every frame still
-   * waiting, which is answered "superseded" (decision record 0131).
+   * The preview frame at `timeTicks`. A playback frame waits behind the frames
+   * asked before it; any other replaces every frame still waiting, which is
+   * answered "superseded" (decision record 0131). A quick still frame may show a
+   * video without a proxy a little earlier than `timeTicks`, much sooner (decision
+   * record 0077).
    */
   async renderPreviewFrame(
     timeTicks: number,
     maxWidth: number,
     maxHeight: number,
-    forPlayback = false,
+    kind: PreviewFrameKind,
   ): Promise<YuvFrame> {
     const buffer = await invoke<ArrayBuffer>("render_preview_frame", {
       timeTicks: Math.max(0, Math.round(timeTicks)),
       maxWidth: Math.round(maxWidth),
       maxHeight: Math.round(maxHeight),
-      forPlayback,
+      kind,
     });
     return decodeYuvFrame(buffer);
   },

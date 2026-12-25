@@ -153,7 +153,7 @@ and sends requests. Selection, playhead and zoom are its only state.
 2. `render_preview_frame` takes a snapshot of the project and queues a job on the
    preview thread. A still frame (the playhead stands or is moved by hand) answers
    every job still waiting *superseded*: scrubbing never builds a backlog. Playback
-   frames (`for_playback`) wait in the order asked (next section).
+   frames wait in the order asked (next section). Its `kind` says which.
 3. The thread renders with `kadr_engine::preview::PreviewRenderer`, which uses the
    **same frame composition as the export** (decoders, renderer, effects), then
    shrinks the frame with a box filter. Its parallel loops (shrinking, converting,
@@ -165,7 +165,13 @@ and sends requests. Selection, playhead and zoom are its only state.
 
 When the playhead stands or is moved by hand, the panel asks for one frame at a time
 and always for the newest position, so a slow frame makes the preview skip, never
-lag. While the edit plays, it asks frames ahead instead (see "Playback").
+lag (`preview/stillFrames.ts`, tested). A second or more away from the last frame, in
+a video without a ready proxy, it first asks for a **quick** frame: the keyframe a
+little before, which needs no decoding in between; the exact frame follows as soon as
+it is drawn, unless the playhead has moved on. Clips with a tracked blur or a
+stabilisation always give their exact picture (decision records 0074 and 0077), and
+playback, exports and Claude's pictures never ask for a quick one. While the edit
+plays, the panel asks frames ahead instead (see "Playback").
 
 A canvas much larger than the panel is composed at a half (or a quarter…) of its size,
 the smallest still covering the panel (`kadr_engine::preview::composition_size_for`):

@@ -12,7 +12,9 @@
 //! The preview thread renders two kinds of frames (decision record 0131). A
 //! **still** frame (the playhead moved by hand, an edit, a pause) replaces every
 //! frame still waiting: while the user drags the playhead, older positions are
-//! answered "superseded" instead of piling up. **Playback** frames, asked a few
+//! answered "superseded" instead of piling up. A **quick** still frame, asked while
+//! the playhead is dragged, may show a video without a proxy a little early (decision
+//! record 0077); the exact one follows. **Playback** frames, asked a few
 //! frames ahead while the edit plays, are rendered in the order asked, so the
 //! next frames are ready before their time comes.
 //!
@@ -55,9 +57,10 @@ use kadr_core::time::Timestamp;
 use kadr_engine::RendererPreference;
 use kadr_engine::media_overview::ThumbnailMaker;
 use kadr_engine::overview_cache::OverviewCache;
-use kadr_engine::preview::PreviewRenderer;
+use kadr_engine::preview::{PreviewError, PreviewRenderer};
 use kadr_engine::proxies::ReadyProxies;
-use kadr_media::MediaBackend;
+use kadr_media::{MediaBackend, YuvPicture};
+use serde::Deserialize;
 
 use crate::binary_messages::{encode_rgba_picture, encode_yuv_picture};
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
@@ -83,11 +86,17 @@ pub fn bounded_size(width: u32, height: u32, largest_side: u32) -> PictureSize {
 }
 
 /// What a preview frame is for, which decides how it waits for its turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum PreviewFrameKind {
     /// The frame under the playhead, shown as soon as it comes: it replaces
     /// every frame still waiting, which is answered "superseded".
     Still,
+    /// The same for a moment, while the playhead is dragged: a video read from its
+    /// original may show the keyframe a little before, which comes much sooner
+    /// ([`PreviewRenderer::render_quick_frame`]). Whoever asks for it asks for the
+    /// exact frame next.
+    QuickStill,
     /// One of the next frames of playback, asked ahead of its time: rendered
     /// after the frames asked before it, never superseded by another one.
     Playback,
@@ -467,11 +476,25 @@ fn run_preview_thread(
         let Some(job) = waiting_jobs.pop_front() else {
             continue;
         };
-        let result = renderer
-            .render_frame(&job.project, backend, job.timeline_time, job.maximum_size)
+        let result = rendered_for(&job, &mut renderer, backend)
             .map(|picture| encode_yuv_picture(&picture))
             .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error));
         let _ = job.reply.send(result);
+    }
+}
+
+/// The frame `job` asks for: the exact one, but for a quick still frame.
+fn rendered_for(
+    job: &PreviewJob,
+    renderer: &mut PreviewRenderer,
+    backend: &dyn MediaBackend,
+) -> Result<YuvPicture, PreviewError> {
+    let (project, time, size) = (&job.project, job.timeline_time, job.maximum_size);
+    match job.kind {
+        PreviewFrameKind::Still | PreviewFrameKind::Playback => {
+            renderer.render_frame(project, backend, time, size)
+        }
+        PreviewFrameKind::QuickStill => renderer.render_quick_frame(project, backend, time, size),
     }
 }
 
@@ -511,7 +534,7 @@ fn take_preview_request(
 /// Puts `job` at the end of the line; a still frame first answers every frame
 /// waiting before it "superseded".
 fn put_preview_job_in_line(job: PreviewJob, waiting_jobs: &mut VecDeque<PreviewJob>) {
-    if job.kind == PreviewFrameKind::Still {
+    if job.kind != PreviewFrameKind::Playback {
         supersede_waiting_frames(waiting_jobs);
     }
     waiting_jobs.push_back(job);
@@ -795,9 +818,15 @@ mod tests {
         assert!(still_answer.try_recv().is_err());
 
         // Playback frames asked after it wait behind it.
-        let (next, _next_answer) = preview_job(10, PreviewFrameKind::Playback);
+        let (next, next_answer) = preview_job(10, PreviewFrameKind::Playback);
         put_preview_job_in_line(next, &mut waiting_jobs);
         assert_eq!(frames_in_line(&waiting_jobs), [9, 10]);
+
+        // So does a quick one.
+        let (quick, _quick_answer) = preview_job(20, PreviewFrameKind::QuickStill);
+        put_preview_job_in_line(quick, &mut waiting_jobs);
+        assert_eq!(frames_in_line(&waiting_jobs), [20]);
+        assert!(was_superseded(&still_answer) && was_superseded(&next_answer));
     }
 
     #[test]

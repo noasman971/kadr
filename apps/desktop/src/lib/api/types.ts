@@ -72,6 +72,12 @@ export type ProxyState =
   | { state: "stopped" }
   | { state: "failed"; details: string };
 
+/**
+ * What a preview frame is for (`media_workers.rs`): the frame under the playhead, a
+ * quick picture near it while it is dragged, or one of playback's next frames.
+ */
+export type PreviewFrameKind = "still" | "quickStill" | "playback";
+
 /** The `proxy-changed` event: one video's proxy, `null` when it has none. */
 export interface ProxyStatus {
   /** The video, as `MediaView.filePath` names it. */
