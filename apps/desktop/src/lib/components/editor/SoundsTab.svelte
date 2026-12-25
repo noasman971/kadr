@@ -110,11 +110,6 @@
       {#if notices.showsPrivacy}
         <p class="notice">{t("sounds.privacy")}</p>
       {/if}
-      {#if results.trouble}
-        <p class="notice">
-          {t(results.trouble === "offline" ? "error.soundSearchOffline" : "sounds.sourceSilent")}
-        </p>
-      {/if}
       {#if notices.showsNothingFound}
         <p class="notice">{t("sounds.nothingFound", { query: results.query })}</p>
       {/if}
@@ -139,6 +134,12 @@
         </div>
       {/if}
 
+      <!-- Under the rows: said late, it must not push them under the pointer. -->
+      {#if results.trouble}
+        <p class="notice">
+          {t(results.trouble === "offline" ? "error.soundSearchOffline" : "sounds.sourceSilent")}
+        </p>
+      {/if}
       {#if results.isSearching}
         <p class="searching" role="status"><span class="spinner" aria-hidden="true"></span>{t("sounds.searching")}</p>
       {:else if results.hasMore}

@@ -202,7 +202,7 @@
     border-bottom-color: var(--color-accent);
   }
   /* A narrow library: the three names and the import button, without the icons. */
-  @container (max-width: 260px) {
+  @container (max-width: 240px) {
     .tabs button :global(svg) {
       display: none;
     }
