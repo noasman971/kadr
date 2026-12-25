@@ -7,9 +7,13 @@
 //! face the edit hides.** Its place on the canvas, its stabilisation, its
 //! sharpening and its vignette are left out: they say nothing about a look.
 //!
-//! The original is read small ([`MediaBackend::open_video_source_for_preview`]),
-//! and shrunk before the looks: a grid costs a few milliseconds once the frame is
+//! A heavy video is read from its proxy when it is ready (decision record 0055),
+//! as the preview does: reading one frame of a 4K original takes seconds. Without
+//! one the original is read small ([`MediaBackend::open_video_source_for_preview`]).
+//! The frame is shrunk before the looks: a grid costs a few milliseconds once it is
 //! there.
+
+use std::sync::Arc;
 
 use image::{Rgba, RgbaImage, imageops};
 use kadr_core::clip::{Clip, ClipTransform, CropInsets};
@@ -19,7 +23,7 @@ use kadr_core::ids::ClipId;
 use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::Project;
 use kadr_core::time::{TimeSpan, Timestamp};
-use kadr_media::MediaBackend;
+use kadr_media::{MediaBackend, MediaError, VideoFrame};
 use kadr_render::color_adjustment::adjust_color_in_sequence;
 use kadr_render::{LayerColorLut, hide_regions};
 
@@ -27,7 +31,7 @@ use crate::built_in_looks::ReadyLook;
 use crate::clip_geometry::clip_source_time_shown_at;
 use crate::export::frame_composer::hidden_regions_of;
 use crate::picture_scaling::{shrink_frame_to_rgba, shrink_rgba_image_to_fit};
-use crate::proxies::hidden_region_for_picture_size;
+use crate::proxies::{ReadyProxies, hidden_region_for_picture_size};
 use crate::still_frames::StillFrameError;
 
 /// The longer side of a tile's picture: about the size of a tile on a phone's
@@ -42,7 +46,8 @@ pub const LOOK_TILE_COUNT: usize = ReadyLook::ALL.len() + 1;
 
 /// The frame clip `clip_id` shows at `timeline_time`, small, then the same frame
 /// with each look of [`ReadyLook::ALL`] at the strength it starts with. A moment
-/// outside the clip gives the clip's closest frame.
+/// outside the clip gives the clip's closest frame. A video with a proxy in
+/// `proxies` is read from it.
 ///
 /// # Errors
 ///
@@ -51,6 +56,7 @@ pub const LOOK_TILE_COUNT: usize = ReadyLook::ALL.len() + 1;
 pub fn look_tiles_of_clip(
     project: &Project,
     backend: &dyn MediaBackend,
+    proxies: &ReadyProxies,
     clip_id: ClipId,
     timeline_time: Timestamp,
 ) -> Result<Vec<RgbaImage>, StillFrameError> {
@@ -63,7 +69,7 @@ pub fn look_tiles_of_clip(
                 existing_clip_ids: project.timeline().clip_ids(),
             })?;
     let moment = closest_moment_shown(project, clip, timeline_time);
-    let source_picture = small_source_picture(project, backend, clip, moment)?;
+    let source_picture = small_source_picture(project, backend, proxies, clip, moment)?;
     let framed = as_the_clip_frames_it(source_picture, &clip.transform);
     let mut plain = shrink_rgba_image_to_fit(&framed, square(LONGEST_TILE_SIDE_IN_PIXELS));
     adjust_picture(&mut plain, &color_adjustments_of(clip));
@@ -92,6 +98,7 @@ fn closest_moment_shown(project: &Project, clip: &Clip, timeline_time: Timestamp
 fn small_source_picture(
     project: &Project,
     backend: &dyn MediaBackend,
+    proxies: &ReadyProxies,
     clip: &Clip,
     moment: Timestamp,
 ) -> Result<RgbaImage, StillFrameError> {
@@ -101,13 +108,7 @@ fn small_source_picture(
     } else {
         clip_source_time_shown_at(project, clip.id, moment)?.unwrap_or(Timestamp::ZERO)
     };
-    let mut source = backend.open_video_source_for_preview(
-        &description.file_path,
-        description.picture_size,
-        LONGEST_READ_SIDE_IN_PIXELS,
-    )?;
-    // The exact frame: a blur is where the face is on it.
-    let frame = source.frame_at(source_time)?;
+    let frame = frame_of(backend, proxies, description, source_time)?;
     let mut hidden_regions = hidden_regions_of(clip, description.frame_rate, source_time);
     if let Some(original_size) = description.picture_size {
         let shown_size = PictureSize {
@@ -126,6 +127,38 @@ fn small_source_picture(
         &hide_regions(&frame, &hidden_regions),
         largest_size,
     ))
+}
+
+/// The frame of the described file at `source_time`, from its proxy when there is
+/// one. The exact frame in both cases: a blur is where the face is on it.
+fn frame_of(
+    backend: &dyn MediaBackend,
+    proxies: &ReadyProxies,
+    description: &MediaAssetDescription,
+    source_time: Timestamp,
+) -> Result<Arc<VideoFrame>, MediaError> {
+    // A proxy is upright: not for a project describing lying pictures, whose blurs
+    // and crops would not fit it (decision record 0070).
+    let proxy = proxies.proxy_for(&description.file_path).filter(|proxy| {
+        description
+            .picture_size
+            .is_none_or(|size| size.is_landscape() == proxy.picture_size.is_landscape())
+    });
+    // One that cannot be read is left for the preview to drop: it tries twice.
+    let from_proxy = proxy.and_then(|proxy| {
+        let mut source = backend.open_video_proxy(&proxy.proxy_path).ok()?;
+        source.frame_at(source_time).ok()
+    });
+    if let Some(frame) = from_proxy {
+        return Ok(frame);
+    }
+    backend
+        .open_video_source_for_preview(
+            &description.file_path,
+            description.picture_size,
+            LONGEST_READ_SIDE_IN_PIXELS,
+        )?
+        .frame_at(source_time)
 }
 
 const fn square(side_in_pixels: u32) -> PictureSize {

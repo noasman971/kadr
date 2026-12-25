@@ -81,8 +81,9 @@ pub async fn get_look_tiles(
         open_project.snapshot_of_shown_opening(opening_identity)
     })?;
     let backend = Arc::clone(&state.backend);
+    let proxies = state.proxies.ready_proxies();
     tauri::async_runtime::spawn_blocking(move || {
-        draw_look_tiles(&project, backend.as_ref(), clip_id, time_ticks)
+        draw_look_tiles(&project, backend.as_ref(), &proxies, clip_id, time_ticks)
     })
     .await
     .map_err(CommandError::internal)?

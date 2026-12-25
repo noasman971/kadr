@@ -30,6 +30,7 @@ use kadr_core::timeline::TrackKind;
 use kadr_engine::built_in_looks::ReadyLook;
 use kadr_engine::look_tiles::{LOOK_TILE_COUNT, look_tiles_of_clip};
 use kadr_engine::preview::PreviewRenderer;
+use kadr_engine::proxies::ReadyProxies;
 use kadr_engine::still_frames::{clip_pictures_at, timeline_pictures_at};
 use kadr_engine::{
     ExportCancellation, ExportReport, ExportRequest, RendererPreference, export_project,
@@ -727,7 +728,9 @@ fn no_two_look_tiles_are_the_same() {
     let project = project_with_effects(&red_video(directory.path()), 1, vec![duller]);
     let clip_id = project.timeline().clip_ids()[0];
     let moment = Timestamp::from_milliseconds(500);
-    let tiles = look_tiles_of_clip(&project, &test_media_backend(), clip_id, moment).unwrap();
+    let backend = test_media_backend();
+    let tiles =
+        look_tiles_of_clip(&project, &backend, &ReadyProxies::new(), clip_id, moment).unwrap();
     let colors: Vec<_> = tiles.iter().map(|tile| tile.get_pixel(120, 90).0).collect();
     for (index, color) in colors.iter().enumerate() {
         assert!(
@@ -746,16 +749,12 @@ fn look_tiles_show_the_clips_own_frame_and_never_what_a_blur_hides() {
     let tiles_with = |effects| {
         let project = project_with_effects(&video, 2, effects);
         let clip_id = project.timeline().clip_ids()[0];
-        let tiles = look_tiles_of_clip(&project, &backend, clip_id, moment).unwrap();
+        let proxies = ReadyProxies::new();
+        let tiles_at = |time| look_tiles_of_clip(&project, &backend, &proxies, clip_id, time);
         // A moment past the clip's end gives its last frame, and still thirteen.
-        let after = look_tiles_of_clip(
-            &project,
-            &backend,
-            clip_id,
-            Timestamp::from_whole_seconds(9),
-        );
+        let after = tiles_at(Timestamp::from_whole_seconds(9));
         assert_eq!(after.unwrap().len(), LOOK_TILE_COUNT);
-        tiles
+        tiles_at(moment).unwrap()
     };
 
     let plain = tiles_with(Vec::new());

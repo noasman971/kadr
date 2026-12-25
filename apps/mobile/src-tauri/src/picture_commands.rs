@@ -188,7 +188,8 @@ pub async fn get_look_tiles(
         open_project.snapshot_of_shown_opening(opening_identity)
     })?;
     let backend = Arc::clone(&state.backend);
-    run_blocking(move || draw_look_tiles(&project, backend.as_ref(), clip_id, time_ticks))
+    let proxies = state.proxies.ready_proxies();
+    run_blocking(move || draw_look_tiles(&project, backend.as_ref(), &proxies, clip_id, time_ticks))
         .await
         .map(Response::new)
 }

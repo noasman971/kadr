@@ -15,6 +15,7 @@ use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
 use kadr_engine::built_in_looks::ReadyLook;
 use kadr_engine::look_tiles::look_tiles_of_clip;
+use kadr_engine::proxies::ReadyProxies;
 use kadr_media::MediaBackend;
 
 use crate::binary_messages::encode_rgba_picture;
@@ -30,6 +31,7 @@ const STRENGTH_OF_A_NEW_FILE: f32 = 1.0;
 
 /// The frame clip `clip_id` shows at `time_ticks`, plain and then with each look of
 /// [`ReadyLook::ALL`]: one message, each picture as [`encode_rgba_picture`] writes it.
+/// A video with a proxy in `proxies` is read from it, as the preview does.
 ///
 /// # Errors
 ///
@@ -37,11 +39,12 @@ const STRENGTH_OF_A_NEW_FILE: f32 = 1.0;
 pub fn draw_look_tiles(
     project: &Project,
     backend: &dyn MediaBackend,
+    proxies: &ReadyProxies,
     clip_id: ClipId,
     time_ticks: u64,
 ) -> CommandResult<Vec<u8>> {
     let moment = Timestamp::from_ticks(time_ticks);
-    let tiles = look_tiles_of_clip(project, backend, clip_id, moment)
+    let tiles = look_tiles_of_clip(project, backend, proxies, clip_id, moment)
         .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error))?;
     Ok(tiles
         .iter()
@@ -227,7 +230,11 @@ mod tests {
     #[test]
     fn thirteen_tiles_come_in_one_message() {
         let (session, clip_id) = session_with_a_picture();
-        let message = draw_look_tiles(session.project(), &FlatPictures, clip_id, 0).unwrap();
+        let draw = |clip_id| {
+            let proxies = ReadyProxies::new();
+            draw_look_tiles(session.project(), &FlatPictures, &proxies, clip_id, 0)
+        };
+        let message = draw(clip_id).unwrap();
         // 400 × 300 shrunk to 240 × 180, with its size before each.
         assert_eq!(message.len(), LOOK_TILE_COUNT * (8 + 240 * 180 * 4));
         assert_eq!(
@@ -236,8 +243,7 @@ mod tests {
             "the plain picture first"
         );
 
-        let gone = draw_look_tiles(session.project(), &FlatPictures, ClipId::from_raw(99), 0);
-        assert!(gone.is_err());
+        assert!(draw(ClipId::from_raw(99)).is_err());
     }
 
     /// `readyLooks.ts` names the looks for both apps' front ends, in this order.
