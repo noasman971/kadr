@@ -1316,7 +1316,8 @@ mod tests {
                         },
                         confidence: TrackingConfidence::Confident,
                         origin: RegionSampleOrigin::UserSelection,
-                    }],
+                    }]
+                    .into(),
                     style: BlurStyle::SolidFill {
                         color: Color::BLACK,
                     },
