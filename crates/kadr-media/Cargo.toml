@@ -72,5 +72,9 @@ required-features = ["ffmpeg"]
 name = "write_test_video"
 required-features = ["ffmpeg"]
 
+[[example]]
+name = "reading_speed"
+required-features = ["ffmpeg"]
+
 [lints]
 workspace = true

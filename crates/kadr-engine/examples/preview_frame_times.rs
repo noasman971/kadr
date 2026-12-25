@@ -12,7 +12,10 @@
 //! - **Decoding**: the video source alone (`frame_at`), frames in order, then at
 //!   random times (jumps).
 //! - **Playback**: preview frames in order at the project's frame rate.
-//! - **Scrubbing**: preview frames at random times, as when dragging the playhead.
+//! - **Scrubbing**: preview frames at random times, as when clicking the ruler.
+//! - **Dragging**: preview frames half a second to two seconds after one another, as
+//!   when dragging the playhead.
+//! - **Stepping back**: preview frames one before the other.
 //!
 //! The project shows the video alone on a canvas of its own size (what the app's
 //! automatic format does), or of `--canvas`. Preview frames fit inside `--size`
@@ -46,6 +49,11 @@ const PLAYBACK_FRAME_COUNT: u64 = 90;
 const SCRUB_POSITION_COUNT: usize = 40;
 /// Frames rendered before measuring, so caches and the GPU are warm.
 const WARM_UP_FRAME_COUNT: u64 = 5;
+/// Moves forward asked for, and how far each goes in milliseconds, in turn.
+const DRAG_COUNT: usize = 40;
+const DRAG_DISTANCES_IN_MILLISECONDS: [u64; 6] = [500, 700, 1_000, 1_300, 1_600, 2_000];
+/// Frames stepped back, one at a time.
+const STEP_BACK_COUNT: u64 = 30;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let options = Options::from_arguments()?;
@@ -126,13 +134,19 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     println!();
     println!(
-        "| Pictures | Decoding in order | Decoding, jumps | Playback (preview) | Scrubbing (preview) |"
+        "| Pictures | Decoding in order | Decoding, jumps | Playback (preview) | Scrubbing (preview) | Dragging (preview) | Stepping back (preview) |"
     );
-    println!("|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|");
     for row in rows {
         println!(
-            "| {} | {} | {} | {} | {} |",
-            row.label, row.decoding_in_order, row.decoding_jumps, row.playback, row.scrubbing
+            "| {} | {} | {} | {} | {} | {} | {} |",
+            row.label,
+            row.decoding_in_order,
+            row.decoding_jumps,
+            row.playback,
+            row.scrubbing,
+            row.dragging,
+            row.stepping_back
         );
     }
     Ok(())
@@ -195,6 +209,11 @@ struct Positions {
     in_order: Vec<Timestamp>,
     /// Timeline (and source) times in a random order.
     random: Vec<Timestamp>,
+    /// Timeline (and source) times half a second to two seconds after one another,
+    /// from the first second again once the end is reached.
+    dragged: Vec<Timestamp>,
+    /// Timeline (and source) times of frames one before the other.
+    stepped_back: Vec<Timestamp>,
 }
 
 impl Positions {
@@ -216,7 +235,30 @@ impl Positions {
                 frame_rate.timestamp_of_frame((state >> 33) % last_frame)
             })
             .collect();
-        Self { in_order, random }
+        let start = Timestamp::from_milliseconds(1_000);
+        let mut moment = start;
+        let dragged = (0..=DRAG_COUNT)
+            .map(|index| {
+                let dragged = frame_rate.frame_start_at_or_before(moment);
+                let distance =
+                    DRAG_DISTANCES_IN_MILLISECONDS[index % DRAG_DISTANCES_IN_MILLISECONDS.len()];
+                moment = moment + TimeSpan::from_milliseconds(distance);
+                if moment >= Timestamp::ZERO + duration {
+                    moment = start;
+                }
+                dragged
+            })
+            .collect();
+        let back_from = last_frame * 2 / 3;
+        let stepped_back = (0..=STEP_BACK_COUNT)
+            .map(|step| frame_rate.timestamp_of_frame(back_from.saturating_sub(step)))
+            .collect();
+        Self {
+            in_order,
+            random,
+            dragged,
+            stepped_back,
+        }
     }
 }
 
@@ -241,6 +283,8 @@ struct Row {
     decoding_jumps: String,
     playback: String,
     scrubbing: String,
+    dragging: String,
+    stepping_back: String,
 }
 
 fn measure(
@@ -263,9 +307,8 @@ fn measure(
         time_decoding(backend, &picture_file, opens_proxy, positions)?;
 
     let mut renderer = PreviewRenderer::new(options.renderer)?;
-    if let Some(proxies) = proxies {
-        renderer.use_proxies(proxies);
-    }
+    // Without a proxy, an empty list: what the app gives until one is ready.
+    renderer.use_proxies(proxies.unwrap_or_default());
     let mut render_at = |time: Timestamp| -> Result<Duration, Box<dyn Error>> {
         let started = Instant::now();
         renderer.render_frame(project, backend, time, options.preview_size)?;
@@ -283,12 +326,21 @@ fn measure(
         .iter()
         .map(|&time| render_at(time))
         .collect::<Result<Vec<_>, _>>()?;
+    // The first frame of each of these is only where the moves start from.
+    let mut moved_through = |times: &[Timestamp]| {
+        let durations = times.iter().map(|&time| render_at(time));
+        durations.skip(1).collect::<Result<Vec<_>, _>>()
+    };
+    let dragging = moved_through(&positions.dragged)?;
+    let stepping_back = moved_through(&positions.stepped_back)?;
     Ok(Row {
         label,
         decoding_in_order: summary_of(decoding_in_order),
         decoding_jumps: summary_of(decoding_jumps),
         playback: summary_of(playback),
         scrubbing: summary_of(scrubbing),
+        dragging: summary_of(dragging),
+        stepping_back: summary_of(stepping_back),
     })
 }
 
