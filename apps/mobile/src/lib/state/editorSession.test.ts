@@ -130,6 +130,7 @@ const backend = vi.hoisted(() => ({
   listMediaVideos: vi.fn<() => Promise<MediaVideo[]>>(),
   renameProject: vi.fn<(fileName: string, newName: string) => Promise<string>>(),
   deleteProject: vi.fn<(fileName: string) => Promise<void>>(),
+  getTimelineSound: vi.fn<(firstSample: number, sampleCount: number) => Promise<Float32Array>>(),
 }));
 
 vi.mock("../api/editorBackend", () => backend);
@@ -1242,6 +1243,74 @@ describe("playing a stretch", () => {
     const asked = preview.fetchTimedPreviewFrame.mock.calls.map(([ticks]) => ticks);
     expect(Math.min(...asked)).toBe(2 * SECOND);
     expect(Math.max(...asked)).toBe(3 * SECOND - FRAME);
+  });
+
+  describe("with a sound output", () => {
+    /** The page's sound output: its clock moves while it runs. */
+    let output: { state: AudioContextState } | null;
+
+    beforeEach(() => {
+      output = null;
+      backend.getTimelineSound.mockImplementation(async (_firstSample, sampleCount) => new Float32Array(sampleCount * 2));
+      vi.stubGlobal(
+        "AudioContext",
+        class {
+          state: AudioContextState = "suspended";
+          readonly sampleRate = 48_000;
+          readonly destination = {};
+          constructor() {
+            output = this;
+          }
+          get currentTime() {
+            return this.state === "running" ? performance.now() / 1_000 : 0;
+          }
+          async resume() {
+            this.state = "running";
+          }
+          async suspend() {
+            this.state = "suspended";
+          }
+          createBuffer() {
+            return { copyToChannel() {} };
+          }
+          createBufferSource() {
+            return { buffer: null, connect() {}, start() {}, stop() {}, addEventListener() {} };
+          }
+        },
+      );
+    });
+
+    /** A session that has played for a second, then paused. */
+    async function pausedSession() {
+      const session = await sessionWithAProject();
+      void session.play();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(session.playheadTicks).toBeGreaterThan(0);
+      session.pause();
+      return session;
+    }
+
+    it("lets it rest 15 seconds after the pause, even when the timeline is touched meanwhile", async () => {
+      const session = await pausedSession();
+      await vi.advanceTimersByTimeAsync(5_000);
+      session.seek(4 * SECOND);
+      await vi.advanceTimersByTimeAsync(5_000);
+      session.seek(6 * SECOND);
+      expect(output?.state).toBe("running");
+
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(output?.state).toBe("suspended");
+    });
+
+    it("lets it rest at once when the app is hidden", async () => {
+      const session = await pausedSession();
+      expect(output?.state).toBe("running");
+
+      session.pauseAndRest();
+
+      expect(output?.state).toBe("suspended");
+    });
   });
 
   it("says nothing of a frame that failed among others", async () => {

@@ -7,6 +7,7 @@ import {
   FEED_INTERVAL_MILLISECONDS,
   FROZEN_CLOCK_MILLISECONDS,
   OUTPUT_AWAKE_MILLISECONDS,
+  OUTPUT_START_TIMEOUT_MILLISECONDS,
   START_DELAY_IN_SECONDS,
   SoundPlayer,
   clockOffsetOf,
@@ -38,6 +39,8 @@ class FakeOutput {
   timestamp: { contextTime: number; performanceTime: number } | null = null;
   readonly started: StartedPiece[] = [];
   stoppedCount = 0;
+  /** Its clock stopped while it says it runs, until it has rested (a headset gone). */
+  isStuck = false;
 
   constructor(
     readonly sampleRate: number,
@@ -49,9 +52,10 @@ class FakeOutput {
       return new Promise(() => undefined);
     }
     if (this.starts !== "notRunning") {
+      this.isStuck = this.isStuck && this.state === "running";
       this.state = "running";
     }
-    if (this.starts === "running") {
+    if (this.starts === "running" && !this.isStuck) {
       // Its clock starts moving as it renders its first block.
       this.currentTime += 0.02;
     }
@@ -375,6 +379,98 @@ describe("SoundPlayer", () => {
 
     expect(app.output()?.state).toBe("running");
     expect(app.player.heardAt(0)).toBeDefined();
+  });
+
+  it("lets the output rest after the pause, however often it is stopped again", async () => {
+    const app = playerWith();
+    await app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    app.player.stop();
+    // The user looks around: every touch of the timeline pauses again.
+    app.player.stop();
+    app.player.stop();
+    expect(app.output()?.state).toBe("running");
+    expect(app.waitsAsked.filter((wait) => wait === OUTPUT_AWAKE_MILLISECONDS)).toHaveLength(1);
+
+    app.timeOut();
+    await Promise.resolve();
+
+    expect(app.output()?.state).toBe("suspended");
+  });
+
+  it("does not let the output rest while it plays again without a stop between", async () => {
+    const app = playerWith();
+    await app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    await app.player.start(TICKS_PER_SECOND, 10 * TICKS_PER_SECOND, RATE);
+
+    app.timeOut();
+    await Promise.resolve();
+
+    expect(app.output()?.state).toBe("running");
+    expect(app.player.heardAt(TICKS_PER_SECOND)).toBeDefined();
+  });
+
+  it("does not keep awake an output whose clock has stopped: the next playback has sound again", async () => {
+    const app = playerWith();
+    await app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    const output = app.output();
+    if (!output) {
+      throw new Error("no output");
+    }
+    output.isStuck = true;
+    app.setNow(1_000 + FROZEN_CLOCK_MILLISECONDS + 1);
+    expect(app.player.heardAt(0)).toBeUndefined();
+
+    app.player.stop();
+    expect(output.state).toBe("suspended");
+
+    expect(await app.player.start(0, 10 * TICKS_PER_SECOND, RATE)).toBe(true);
+    expect(output.started).toHaveLength(2);
+  });
+
+  it("wakes again an output whose clock did not move during the pause", async () => {
+    const app = playerWith();
+    await app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    const output = app.output();
+    if (!output) {
+      throw new Error("no output");
+    }
+    // It stopped just before the pause: nothing could tell yet.
+    output.isStuck = true;
+    app.player.stop();
+    expect(output.state).toBe("running");
+    app.setNow(4_000);
+
+    expect(await app.player.start(0, 10 * TICKS_PER_SECOND, RATE)).toBe(true);
+    expect(output.started).toHaveLength(2);
+  });
+
+  it("lets rest at once an output that did not start, so that the next playback wakes it", async () => {
+    const app = playerWith({ outputStarts: "runningLater" });
+    const starting = app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    app.setNow(1_000 + OUTPUT_START_TIMEOUT_MILLISECONDS + 1);
+
+    expect(await starting).toBe(false);
+
+    expect(app.output()?.state).toBe("suspended");
+  });
+
+  it("waits for the clock of an output the phone put to rest during the pause", async () => {
+    const app = playerWith({ outputStarts: "runningLater" });
+    const output = await startedLate(app);
+    app.player.stop();
+    // A phone call: Android suspends the page's audio, some time after the pause.
+    output.currentTime = 7.6;
+    output.state = "suspended";
+
+    const starting = app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    // Long enough for the sound to be there: only the clock is waited for.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(output.started).toHaveLength(1);
+    output.currentTime = 8;
+    app.timeOut();
+
+    expect(await starting).toBe(true);
+    expect(output.started[1]?.when).toBeCloseTo(8 + START_DELAY_IN_SECONDS);
   });
 
   it("rests at once when asked, and then waits again for the clock to move", async () => {

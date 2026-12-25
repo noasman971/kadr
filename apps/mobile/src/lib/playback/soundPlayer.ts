@@ -11,7 +11,8 @@
 //
 // A resting output takes a while to run again (0.06 to 0.24 s on the emulator):
 // it stays awake for a moment after a pause, and Play then only waits for the
-// sound itself (decision record 0127). It rests at once when the page is hidden.
+// sound itself (decision record 0127). It rests at once when the page is hidden,
+// or when its clock has stopped: resting is what opens it again.
 //
 // When the web view has no audio output, or its clock stops, playback goes on
 // without sound on the frame player's own clock.
@@ -71,6 +72,14 @@ export interface SoundDependencies {
   wait(milliseconds: number): Promise<void>;
   /** Hears a failure to fetch the sound while playing (playback goes on). */
   reportFailure(error: unknown): void;
+}
+
+/** The clock of an output kept awake after a pause. */
+interface AwakeClock {
+  /** The output's time last seen moving. */
+  contextTime: number;
+  /** When it was (`now()`). */
+  movedAt: number;
 }
 
 /** The sound being played. */
@@ -134,8 +143,14 @@ export class SoundPlayer {
   private clockOffset: number | null = null;
   /** Bumped on every start and stop: answers for an older run are dropped. */
   private run = 0;
-  /** The output's time when the sound last stopped, while the output is kept awake (`null`: it rests). */
-  private awakeSince: number | null = null;
+  /** The output's clock at the last pause, while the output is kept awake (`null`: it rests, or was never opened). */
+  private awakeClock: AwakeClock | null = null;
+  /**
+   * Bumped by every pause of something that played, every start and every rest: only
+   * the last pause lets the output rest. Not `run`, which every touch of the timeline
+   * bumps too: looking around after a pause would keep the output awake for good.
+   */
+  private restNumber = 0;
 
   constructor(private readonly dependencies: SoundDependencies) {}
 
@@ -149,13 +164,18 @@ export class SoundPlayer {
    */
   async start(startTicks: number, endTicks: number, sampleRate: number): Promise<boolean> {
     this.stop();
-    const run = this.run;
+    // The rest an earlier pause planned is not for what plays now.
+    this.restNumber += 1;
     const output = this.outputAt(sampleRate);
     if (!output) {
       return false;
     }
+    if (this.needsRestFirst(output)) {
+      this.rest();
+    }
+    const run = this.run;
     // An output kept awake has shown that its clock moves: nothing to wait for.
-    const timeAtResume = this.awakeSince ?? output.currentTime;
+    const timeAtResume = this.awakeClock?.contextTime ?? output.currentTime;
     const resumed = output.resume().then(
       () => true,
       () => false,
@@ -184,7 +204,12 @@ export class SoundPlayer {
     if (run !== this.run) {
       return false;
     }
-    if (!isRunning || !firstPiece) {
+    if (!isRunning) {
+      // Kept awake as it is, it would fail again: the next start opens it anew.
+      this.rest();
+      return false;
+    }
+    if (!firstPiece) {
       this.stop();
       return false;
     }
@@ -219,42 +244,71 @@ export class SoundPlayer {
 
   /**
    * Stops the sound at once (pause, seek, another project). The output stays awake
-   * for a moment, in case Play comes next.
+   * for a moment, in case Play comes next, unless its clock has stopped.
    */
   stop(): void {
+    const playing = this.silence();
+    const output = this.output;
+    if (!playing || !output) {
+      return;
+    }
+    if (!this.isClockMoving(playing, output, this.dependencies.now())) {
+      this.rest();
+      return;
+    }
+    this.awakeClock = { contextTime: playing.lastContextTime, movedAt: playing.lastMovedAt };
+    void this.restLater();
+  }
+
+  /** Stops the sound and lets the output rest now, whatever comes next (the page is hidden). */
+  rest(): void {
+    this.silence();
+    this.restNumber += 1;
+    this.awakeClock = null;
+    // An output awake keeps the phone's audio awake.
+    void this.output?.suspend().catch(() => undefined);
+  }
+
+  /** Stops what plays, and gives it (`null`: nothing did). Answers still to come are dropped. */
+  private silence(): PlayingSound | null {
     this.run += 1;
     const playing = this.playing;
     this.playing = null;
-    if (!playing) {
-      return;
-    }
-    playing.stopFeeding();
-    for (const source of playing.sources) {
+    playing?.stopFeeding();
+    for (const source of playing?.sources ?? []) {
       try {
         source.stop();
       } catch {
         // Already ended.
       }
     }
-    playing.sources.clear();
-    this.awakeSince = this.output?.currentTime ?? null;
-    void this.restLater(this.run);
+    playing?.sources.clear();
+    return playing;
   }
 
-  /** Stops the sound and lets the output rest now, whatever comes next (the page is hidden). */
-  rest(): void {
-    this.stop();
-    this.awakeSince = null;
-    // An output awake keeps the phone's audio awake.
-    void this.output?.suspend().catch(() => undefined);
-  }
-
-  /** Lets the output rest after a moment, unless something played since the stop numbered `run`. */
-  private async restLater(run: number): Promise<void> {
+  /** Lets the output rest after a moment, unless something played since, or it already rests. */
+  private async restLater(): Promise<void> {
+    this.restNumber += 1;
+    const restNumber = this.restNumber;
     await this.dependencies.wait(OUTPUT_AWAKE_MILLISECONDS);
-    if (run === this.run) {
+    if (restNumber === this.restNumber) {
       this.rest();
     }
+  }
+
+  /**
+   * Whether an output meant to be awake is not: the phone put it to rest itself (a
+   * call), or its clock stopped while it still says that it runs (a headset gone).
+   * Resting, then starting like any resting output, is what brings its sound back.
+   */
+  private needsRestFirst(output: SoundOutput): boolean {
+    const clock = this.awakeClock;
+    if (!clock) {
+      return false;
+    }
+    const hasStopped =
+      output.currentTime <= clock.contextTime && this.dependencies.now() - clock.movedAt > FROZEN_CLOCK_MILLISECONDS;
+    return output.state !== "running" || hasStopped;
   }
 
   /** The output at `sampleRate`, created at the first start; `null` when the web view has none. */
@@ -262,7 +316,7 @@ export class SoundPlayer {
     if (this.output && this.output.sampleRate !== sampleRate) {
       const old = this.output;
       this.output = null;
-      this.awakeSince = null;
+      this.awakeClock = null;
       void (old as Partial<Pick<AudioContext, "close">>).close?.().catch(() => undefined);
     }
     if (!this.output) {
