@@ -35,7 +35,9 @@ use super::media_time::{frame_start_in_microseconds, sample_start_in_microsecond
 use super::muxer::Mp4Muxer;
 use super::pcm::encode_signed_16_bit;
 use super::picture_layout::PictureBufferLayout;
+use super::reading_report::send_line;
 use super::system_messages::receive_system_messages;
+use super::writing_report::{Given, WritingClock};
 use crate::audio_buffer::{AudioBuffer, STEREO_CHANNEL_COUNT, sample_index_at};
 use crate::backend::{
     ExportSink, ExportSinkSettings, SoundExportSink, SoundExportSinkSettings,
@@ -408,6 +410,7 @@ pub(crate) struct MediaCodecExportSink {
     written_frame_count: u64,
     sound: SoundInput,
     output: EncodedOutput,
+    clock: WritingClock,
 }
 
 impl MediaCodecExportSink {
@@ -439,6 +442,7 @@ impl MediaCodecExportSink {
             written_frame_count: 0,
             sound,
             output,
+            clock: WritingClock::start(),
         })
     }
 
@@ -478,14 +482,9 @@ impl MediaCodecExportSink {
             )
             .map_err(|reason| encoding_failure(&self.output_path, reason))
     }
-}
 
-impl ExportSink for MediaCodecExportSink {
-    fn video_encoder_name(&self) -> &str {
-        &self.video_encoder_name
-    }
-
-    fn write_video_frame(&mut self, frame: &VideoFrame) -> Result<(), MediaError> {
+    /// Gives one picture to the video encoder, and writes what both have finished.
+    fn encode_picture(&mut self, frame: &VideoFrame) -> Result<(), MediaError> {
         let (expected_width, expected_height) = (
             self.video_layout.coded_width,
             self.video_layout.coded_height,
@@ -531,7 +530,8 @@ impl ExportSink for MediaCodecExportSink {
         self.drain_both_encoders(Duration::ZERO)
     }
 
-    fn write_audio(&mut self, audio: &AudioBuffer) -> Result<(), MediaError> {
+    /// Gives a piece of sound to the AAC encoder, and writes what both have finished.
+    fn encode_sound(&mut self, audio: &AudioBuffer) -> Result<(), MediaError> {
         self.sound.check_sample_rate(audio)?;
         self.sound
             .add_samples(
@@ -541,6 +541,26 @@ impl ExportSink for MediaCodecExportSink {
             )
             .map_err(|reason| encoding_failure(&self.output_path, reason))?;
         self.drain_both_encoders(Duration::ZERO)
+    }
+}
+
+impl ExportSink for MediaCodecExportSink {
+    fn video_encoder_name(&self) -> &str {
+        &self.video_encoder_name
+    }
+
+    fn write_video_frame(&mut self, frame: &VideoFrame) -> Result<(), MediaError> {
+        self.clock.is_given(Given::Picture);
+        let encoded = self.encode_picture(frame);
+        self.clock.is_done_with(Given::Picture);
+        encoded
+    }
+
+    fn write_audio(&mut self, audio: &AudioBuffer) -> Result<(), MediaError> {
+        self.clock.is_given(Given::Sound);
+        let encoded = self.encode_sound(audio);
+        self.clock.is_done_with(Given::Sound);
+        encoded
     }
 
     fn finish(mut self: Box<Self>) -> Result<(), MediaError> {
@@ -571,8 +591,11 @@ impl ExportSink for MediaCodecExportSink {
         let Self {
             output_path,
             video_encoder,
+            video_encoder_name,
+            video_layout,
             sound,
             output,
+            clock,
             ..
         } = *self;
         // The encoders close first: the MP4 writer must be the last.
@@ -582,7 +605,14 @@ impl ExportSink for MediaCodecExportSink {
             .muxer_state
             .muxer
             .stop()
-            .map_err(|reason| encoding_failure(&output_path, reason))
+            .map_err(|reason| encoding_failure(&output_path, reason))?;
+        let size = (video_layout.coded_width, video_layout.coded_height);
+        send_line(
+            &clock
+                .report("export", &video_encoder_name, size)
+                .to_string(),
+        );
+        Ok(())
     }
 }
 

@@ -379,6 +379,24 @@ as 120, and white, 255, as 224. **The emulator has no HEVC decoder that reads 10
 (`c2.goldfish.hevc.decoder` and `c2.android.hevc.decoder` both refuse): use VP9 profile 2
 there, and a phone for HEVC HDR videos.
 
+## How long an export takes, and the log line of each file
+
+Every video Kadr writes on the phone, export or proxy, gets one line in the same log
+(`mediacodec/writing_report.rs`, decision record 0127), without the file's name:
+
+```text
+export written: 1920x1080 by c2.qti.avc.encoder, 900 pictures in 21.40 s (42.1 a second);
+  until each picture came 14.90 s, encoding them 5.20 s;
+  until the sound came 0.60 s, encoding it 0.50 s; finishing 0.20 s
+```
+
+(One line in the log; these figures are an example, not a measurement.) The file being
+written is what says where the time goes: **until each picture came** is the time spent
+reading and drawing them, **until the sound came** the time spent mixing it, and
+**encoding** counts the wait for the phone's encoder. The largest one is what a quicker
+export must work on. When the pictures are drawn on another thread than the one that
+writes, the first figure is only what that thread was waited for.
+
 ## Mobile editor
 
 `apps/mobile` is the mobile editor. Its first slice
