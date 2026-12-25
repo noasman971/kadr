@@ -606,15 +606,11 @@ impl FrameComposer {
             file_path: original_path,
             described_size: description.picture_size,
             is_proxy: false,
-            sufficient_longer_side: self.proxies.as_ref().and(description.picture_size).map(
-                |original_size| {
-                    let PictureSize {
-                        width_in_pixels,
-                        height_in_pixels,
-                    } = ProxyFormat::for_this_platform().picture_size_for(original_size);
-                    width_in_pixels.max(height_in_pixels)
-                },
-            ),
+            sufficient_longer_side: self
+                .proxies
+                .as_ref()
+                .zip(description.picture_size)
+                .map(|(proxies, original_size)| sufficient_longer_side(proxies, original_size)),
             backwards: backwards_reading,
             is_quick,
         };
@@ -735,6 +731,22 @@ impl FrameComposer {
         );
         picture
     }
+}
+
+/// Whether turning proxies off shows the originals with all their pixels, as the user who
+/// turns them off expects (decision record 0055). A phone reads its originals small in any
+/// case (decision record 0073): it only turns proxies off to measure.
+const ORIGINALS_ARE_WHOLE_WITHOUT_PROXIES: bool = !cfg!(target_os = "android");
+
+/// How many pixels are enough for the longer side of an original's pictures in the preview:
+/// as many as its proxy would have, or all of them once proxies are turned off.
+fn sufficient_longer_side(proxies: &ReadyProxies, original_size: PictureSize) -> u32 {
+    let shown_size = if proxies.are_enabled() || !ORIGINALS_ARE_WHOLE_WITHOUT_PROXIES {
+        ProxyFormat::for_this_platform().picture_size_for(original_size)
+    } else {
+        original_size
+    };
+    shown_size.width_in_pixels.max(shown_size.height_in_pixels)
 }
 
 /// The picture a clip shows, and how stabilisation moves it inside its layer.

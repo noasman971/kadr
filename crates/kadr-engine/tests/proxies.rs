@@ -129,8 +129,17 @@ fn barcode_video(path: &Path, picture_size: PictureSize, frame_count: u64) -> Pa
 
 /// A 1920 × 1080 project showing `video` from the start, with `effects` on its clip.
 fn project_showing(video: &Path, effects: Vec<EffectKind>) -> Project {
+    project_on_canvas(size(1920, 1080), video, effects)
+}
+
+/// The same on a canvas of another size.
+fn project_on_canvas(canvas_size: PictureSize, video: &Path, effects: Vec<EffectKind>) -> Project {
     let backend = test_media_backend();
-    let mut session = EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+    let settings = ProjectSettings {
+        canvas_size,
+        ..ProjectSettings::landscape_1080p()
+    };
+    let mut session = EditSession::new(Project::new(settings)).unwrap();
     let media_id = session
         .execute(ImportMedia::new(backend.probe(video).unwrap()))
         .unwrap()
@@ -477,6 +486,43 @@ fn an_original_read_small_for_the_preview_shows_the_same_with_its_blurs_in_place
         [proxy_size.width_in_pixels]
     );
     assert_white_box_in_its_place(&render(&mut preview, &hiding, 0));
+}
+
+/// A phone reads its originals small in any case.
+#[cfg(not(target_os = "android"))]
+#[test]
+fn turning_proxies_off_shows_the_original_whole() {
+    let folder = tempfile::tempdir().unwrap();
+    let original_size = video_larger_than_proxies();
+    let video = barcode_video(
+        &folder.path().join("barcode_large.mp4"),
+        original_size,
+        FRAME_COUNT,
+    );
+    // On a canvas as large as the video, whose pixels all show.
+    let project = project_on_canvas(original_size, &video, Vec::new());
+    let proxies = Arc::new(ReadyProxies::new());
+    let render = |renderer: &mut PreviewRenderer, frame_index: u64| {
+        let time =
+            FrameRate::FPS_30.timestamp_of_frame(frame_index) + TimeSpan::from_milliseconds(5);
+        renderer
+            .render_frame(&project, &test_media_backend(), time, original_size)
+            .unwrap()
+    };
+    let mut without_list = preview_renderer(None);
+    let whole = [2, 3].map(|frame_index| render(&mut without_list, frame_index));
+
+    let mut preview = preview_renderer(Some(&proxies));
+    assert!(
+        render(&mut preview, 2) != whole[0],
+        "read small while its proxy is not ready"
+    );
+    // The setting changes while the video is open.
+    proxies.set_enabled(false);
+    assert!(render(&mut preview, 2) == whole[0]);
+    assert!(render(&mut preview, 3) == whole[1]);
+    proxies.set_enabled(true);
+    assert!(render(&mut preview, 2) != whole[0]);
 }
 
 #[test]
