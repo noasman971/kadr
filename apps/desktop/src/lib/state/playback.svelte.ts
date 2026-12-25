@@ -185,9 +185,10 @@ class Playback {
     editor.seek(editor.playheadTicks + seconds * TICKS_PER_SECOND);
   }
 
-  /** Jumps to `ticks`; playback continues from there if it was playing. */
+  /** Jumps to `ticks`; playback continues from there if the edit was playing. */
   seek(ticks: number): void {
-    const wasPlaying = this.isPlaying;
+    // Nobody pressed Play for a stretch: it ends there.
+    const wasPlaying = this.isPlaying && !this.stretch;
     const speed = this.speed;
     this.pause();
     editor.seek(ticks);
