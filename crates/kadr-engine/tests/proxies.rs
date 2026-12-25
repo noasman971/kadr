@@ -209,6 +209,7 @@ fn export(project: &Project, output_path: &Path) -> PathBuf {
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference: RendererPreference::GpuIfAvailable,
+            copies_unchanged_parts: false,
         },
         &mut |_| {},
         &ExportCancellation::new(),

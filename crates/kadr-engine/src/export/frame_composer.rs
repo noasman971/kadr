@@ -160,6 +160,34 @@ impl PreparedFrame {
         }
     }
 
+    /// Whether nothing is drawn: the frame is a video's picture as it is, with nothing to
+    /// hide in it.
+    pub(crate) fn is_shown_as_it_is(&self) -> bool {
+        !self.has_regions_to_hide()
+            && self.transitions.is_empty()
+            && is_drawn_as_it_is(&self.canvas, &self.visual_layers())
+    }
+
+    /// The layers as the renderer takes them.
+    fn visual_layers(&self) -> Vec<VisualLayer<'_>> {
+        self.layers
+            .iter()
+            .map(|layer| VisualLayer {
+                picture: &layer.picture,
+                placement: layer.placement,
+                color_adjustments: &layer.color_adjustments,
+                color_lut: layer.color_lut.as_ref().map(|(table, strength_fraction)| {
+                    LayerColorLut {
+                        table,
+                        strength_fraction: *strength_fraction,
+                    }
+                }),
+                picture_effects: layer.picture_effects,
+                covered_by: layer.covered_by,
+            })
+            .collect()
+    }
+
     /// The finished picture, drawn by `renderer`.
     pub(crate) fn draw(
         &mut self,
@@ -196,23 +224,7 @@ impl PreparedFrame {
         ) -> Result<Drawn, RenderError>,
     ) -> Result<Drawn, RenderError> {
         self.hide_regions();
-        let mut layers: Vec<VisualLayer<'_>> = self
-            .layers
-            .iter()
-            .map(|layer| VisualLayer {
-                picture: &layer.picture,
-                placement: layer.placement,
-                color_adjustments: &layer.color_adjustments,
-                color_lut: layer.color_lut.as_ref().map(|(table, strength_fraction)| {
-                    LayerColorLut {
-                        table,
-                        strength_fraction: *strength_fraction,
-                    }
-                }),
-                picture_effects: layer.picture_effects,
-                covered_by: layer.covered_by,
-            })
-            .collect();
+        let mut layers = self.visual_layers();
         if self.transitions.is_empty() && is_drawn_as_it_is(&self.canvas, &layers) {
             return Ok(Drawn::from(Arc::clone(layers[0].picture)));
         }

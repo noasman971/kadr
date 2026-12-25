@@ -172,6 +172,7 @@ fn export(
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference,
+            copies_unchanged_parts: false,
         },
         &mut |_| {},
         &ExportCancellation::new(),

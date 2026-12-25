@@ -406,6 +406,7 @@ fn plan_video(
             video_encoder_preference: VideoEncoderPreference::HardwareFirst,
             encoding_speed,
             renderer_preference: RendererPreference::GpuIfAvailable,
+            copies_unchanged_parts: false,
         }),
         description,
     })

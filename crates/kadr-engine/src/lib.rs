@@ -97,13 +97,14 @@ pub mod timeline_sound;
 pub mod title_style_presets;
 
 pub use export::{
-    DEFAULT_GIF_FRAMES_PER_SECOND, DEFAULT_GIF_SHORTER_SIDE_IN_PIXELS, ExportCancellation,
-    ExportError, ExportProgress, ExportReport, ExportRequest, FileExport, GIF_FRAME_RATE_CHOICES,
-    GIF_SHORTER_SIDE_CHOICES, GifExportRequest, MAXIMUM_GIF_DURATION,
+    CopySurvey, DEFAULT_GIF_FRAMES_PER_SECOND, DEFAULT_GIF_SHORTER_SIDE_IN_PIXELS,
+    ExportCancellation, ExportError, ExportProgress, ExportReport, ExportRequest, FileExport,
+    GIF_FRAME_RATE_CHOICES, GIF_SHORTER_SIDE_CHOICES, GifExportRequest, MAXIMUM_GIF_DURATION,
     MAXIMUM_GIF_FRAMES_PER_SECOND, MAXIMUM_GIF_SHORTER_SIDE_IN_PIXELS,
-    MINIMUM_GIF_SHORTER_SIDE_IN_PIXELS, PictureFileFormat, SoundExportRequest, StillPictureRequest,
-    check_file_export, export_animated_gif, export_file, export_project, export_sound,
-    export_still_picture, gif_picture_size, timeline_has_sound,
+    MINIMUM_GIF_SHORTER_SIDE_IN_PIXELS, NotCopiedPart, NotCopiedReason, PictureFileFormat,
+    SoundExportRequest, StillPictureRequest, check_file_export, export_animated_gif, export_file,
+    export_project, export_sound, export_still_picture, gif_picture_size, survey_copyable_parts,
+    timeline_has_sound,
 };
 #[cfg(feature = "ffmpeg")]
 pub use kadr_media::FfmpegBackend;

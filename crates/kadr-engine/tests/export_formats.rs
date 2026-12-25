@@ -448,6 +448,7 @@ fn an_hevc_export_reads_back_or_says_why_it_cannot_be_written() {
         video_encoder_preference: VideoEncoderPreference::HardwareFirst,
         encoding_speed: EncodingSpeed::Fast,
         renderer_preference: RendererPreference::CpuOnly,
+        copies_unchanged_parts: false,
     });
     let backend = test_media_backend();
     if let Some(reason) = backend
@@ -497,6 +498,7 @@ fn a_custom_bit_rate_out_of_bounds_is_refused_before_writing() {
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference: RendererPreference::CpuOnly,
+            copies_unchanged_parts: false,
         }),
     )
     .unwrap_err();

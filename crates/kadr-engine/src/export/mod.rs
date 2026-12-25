@@ -20,6 +20,7 @@
 mod animated_gif;
 pub(crate) mod audio_mixer;
 pub(crate) mod clip_layers;
+mod copying;
 pub(crate) mod frame_composer;
 mod gif_palette;
 mod open_sources;
@@ -46,7 +47,8 @@ use kadr_render::{
     RendererPreference,
 };
 
-use video_pipeline::{VideoToWrite, write_video};
+use copying::{CopyPlan, plan_copies};
+use video_pipeline::{VideoToWrite, WrittenVideo, write_video};
 
 use crate::clip_geometry::timeline_range_showing_source;
 use crate::color_grading::ColorTableLibrary;
@@ -59,6 +61,7 @@ pub use animated_gif::{
     MAXIMUM_GIF_FRAMES_PER_SECOND, MAXIMUM_GIF_SHORTER_SIDE_IN_PIXELS,
     MINIMUM_GIF_SHORTER_SIDE_IN_PIXELS, export_animated_gif, gif_picture_size,
 };
+pub use copying::{CopySurvey, NotCopiedPart, NotCopiedReason, survey_copyable_parts};
 pub use sound_export::{SoundExportRequest, export_sound, timeline_has_sound};
 pub use still_picture::{PictureFileFormat, StillPictureRequest, export_still_picture};
 
@@ -77,6 +80,12 @@ pub struct ExportRequest {
     pub encoding_speed: EncodingSpeed,
     /// GPU when available, or always CPU.
     pub renderer_preference: RendererPreference,
+    /// Whether the parts of the videos that nothing changes are copied as they are, not
+    /// encoded again: the export is much quicker, and its file as heavy as the videos
+    /// (decision record 0160). The file then takes the compression format of the videos
+    /// copied, and `video_codec` only when nothing is; [`survey_copyable_parts`] tells
+    /// which.
+    pub copies_unchanged_parts: bool,
 }
 
 /// How far the export has gone.
@@ -128,6 +137,8 @@ pub struct ExportReport {
     pub output_path: PathBuf,
     /// Number of video frames written.
     pub frame_count: u64,
+    /// How many of them show a picture copied from a video, not encoded again.
+    pub copied_frame_count: u64,
     /// Length of the video.
     pub duration: TimeSpan,
     /// The encoder used, for example `"h264_qsv"`, `"libx265"`, `"aac"`,
@@ -395,26 +406,63 @@ fn write_export(
         video_encoder_preference: request.video_encoder_preference,
         encoding_speed: request.encoding_speed,
     };
-    let written_video = write_video(
-        VideoToWrite {
-            project,
-            backend,
-            sink_settings: &sink_settings,
-            renderer_preference: request.renderer_preference,
-            total_frame_count,
-            cancellation,
-        },
-        on_progress,
-    )?;
+    let mut write_as_planned = |plan: &CopyPlan| {
+        let sink_settings = ExportSinkSettings {
+            video_codec: plan.codec,
+            ..sink_settings.clone()
+        };
+        write_video(
+            VideoToWrite {
+                project,
+                backend,
+                sink_settings: &sink_settings,
+                renderer_preference: request.renderer_preference,
+                total_frame_count,
+                plan,
+                cancellation,
+            },
+            on_progress,
+        )
+    };
+    let copies = if request.copies_unchanged_parts {
+        let codec = request.video_codec;
+        plan_copies(project, backend, codec, total_frame_count, cancellation)?
+    } else {
+        None
+    };
+    let written_with_copies = copies.as_ref().map(&mut write_as_planned);
+    let (written_video, copied_frame_count) = match (written_with_copies, &copies) {
+        (Some(Ok(written_video)), Some(plan)) => (written_video, plan.copied_frame_count()),
+        (Some(Err(ExportError::Cancelled)), _) => return Err(ExportError::Cancelled),
+        (failure, _) => {
+            // From the start again, without copies.
+            let mut written_video = write_as_planned(&CopyPlan::encoding_everything(
+                request.video_codec,
+                total_frame_count,
+            ))?;
+            if let Some(Err(error)) = failure {
+                warn_of_failed_copies(&mut written_video, &error);
+            }
+            (written_video, 0)
+        }
+    };
 
     Ok(ExportReport {
         output_path: temporary_path.to_path_buf(),
         frame_count: total_frame_count,
+        copied_frame_count,
         duration,
         encoder_name: written_video.encoder_name,
         renderer_description: written_video.renderer_description,
         warnings: written_video.warnings,
     })
+}
+
+fn warn_of_failed_copies(video: &mut WrittenVideo, error: &ExportError) {
+    video.warnings.push(format!(
+        "The unchanged parts of the videos could not be copied, so everything was encoded \
+         again: {error}."
+    ));
 }
 
 /// What a clip's stabilisation does not fully steady: frames shown outside

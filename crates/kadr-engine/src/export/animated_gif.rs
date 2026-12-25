@@ -354,6 +354,7 @@ fn write_gif(
         encoder_name: GIF_ENCODER_NAME.to_string(),
         renderer_description,
         warnings: describe_unrendered_parts(project, composer.preparer().color_tables()),
+        copied_frame_count: 0,
     })
 }
 

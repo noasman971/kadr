@@ -167,6 +167,7 @@ fn export_sound(project: &Project, backend: &TestMediaBackend, output_path: &Pat
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference: RendererPreference::CpuOnly,
+            copies_unchanged_parts: false,
         },
         &mut |_| {},
         &ExportCancellation::new(),

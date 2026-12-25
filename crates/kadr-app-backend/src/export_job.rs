@@ -513,6 +513,7 @@ fn file_export_of(settings: &ExportSettings) -> FileExport {
                 },
                 encoding_speed,
                 renderer_preference,
+                copies_unchanged_parts: false,
             })
         }
         ExportFileFormat::Gif => FileExport::AnimatedGif(GifExportRequest {

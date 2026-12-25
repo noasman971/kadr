@@ -106,6 +106,7 @@ pub fn export_still_picture(
             encoder_name: request.format.encoder_name().to_string(),
             renderer_description: composer.renderer_description(),
             warnings: describe_unrendered_parts(project, composer.preparer().color_tables()),
+            copied_frame_count: 0,
         })
     })
 }

@@ -315,6 +315,7 @@ mod tests {
             encoder_name: "libx264".to_string(),
             renderer_description: "CPU".to_string(),
             warnings: vec!["text clip 4 was not drawn".to_string()],
+            copied_frame_count: 0,
         };
         let summary = describe_export(&report, Duration::from_secs(2));
         assert!(summary.starts_with(

@@ -106,6 +106,7 @@ fn export_and_read_frames(renderer_preference: RendererPreference) -> (VideoFram
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference,
+            copies_unchanged_parts: false,
         },
         &mut |_| {},
         &ExportCancellation::new(),

@@ -173,6 +173,7 @@ pub fn blur(backend: &FfmpegBackend, command: &BlurCommand) -> Result<(), Box<dy
         } else {
             RendererPreference::GpuIfAvailable
         },
+        copies_unchanged_parts: false,
     };
     let started_at = Instant::now();
     let mut progress_line = reports::ProgressLine::default();

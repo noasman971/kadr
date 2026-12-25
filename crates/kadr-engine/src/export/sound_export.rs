@@ -149,5 +149,6 @@ fn write_sound_file(
         encoder_name,
         renderer_description: String::new(),
         warnings: Vec::new(),
+        copied_frame_count: 0,
     })
 }
