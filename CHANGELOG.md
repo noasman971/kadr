@@ -8,6 +8,31 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Changed (the phone waits less)
+
+- Play starts sooner after a pause: the phone's sound output stays awake for 15 seconds
+  instead of stopping at once. It still rests as soon as the app is hidden or the project
+  closed (decision record 0127).
+- The phone's timeline is drawn faster on long projects: with 300 clips and 800
+  subtitles, one movement takes about 0.5 ms instead of 12 ms (measured in a browser on
+  the computer).
+- Pictures are handed to the phone's video encoder in whole rows, about 7 times quicker
+  for that step. No gain was seen yet on a whole export.
+- The phone's log has one line per export and per proxy, with the time spent drawing,
+  encoding and mixing.
+
+### Changed (faster stabilisation and face tracking)
+
+- Stabilising a clip is faster: about 3 to 7 times on ordinary 1080p videos, 1.1 to 1.3
+  times on 4K and very heavy ones, measured on a busy computer. The result is the same to
+  the bit (decision record 0079).
+- Following a face to blur it is up to 1.8 times faster, most of all when the face is
+  selected late in the clip or often gets lost.
+- The preview keeps its share of the processor while a clip is stabilised or a face is
+  followed.
+- The progress of a blur's analysis moves while frames are read, and reaches 100 % only
+  when the analysis is done.
+
 ### Added (placing with the mouse on the computer's preview)
 
 - On the computer, titles, overlays and videos are placed with the mouse on the preview:

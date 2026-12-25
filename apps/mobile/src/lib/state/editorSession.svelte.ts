@@ -193,7 +193,8 @@ export class EditorSession {
   facts = $state<AppFacts>({ canPickVideos: false, canShare: false, mediaFolder: "" });
   projects = $state<ProjectSummary[]>([]);
   mediaVideos = $state<MediaVideo[]>([]);
-  view = $state<ProjectView | null>(null);
+  /** The open project. Always replaced whole, never changed in place: its hundreds of clips are not watched one by one. */
+  view = $state.raw<ProjectView | null>(null);
   playheadTicks = $state(0);
   isPlaying = $state(false);
   hasFrame = $state(false);
@@ -627,7 +628,7 @@ export class EditorSession {
     }
     // What was refused in the editor is over; what fails from now on is said at home.
     this.failure = null;
-    this.pause();
+    this.pauseAndRest();
     // The back end stops its transcription, its blur analysis and its
     // loudness measure when the project closes.
     this.forgetTranscription();
@@ -721,6 +722,12 @@ export class EditorSession {
     if (wasPlaying) {
       this.sharpenShownFrame();
     }
+  }
+
+  /** Pauses and lets the phone's audio rest at once: the editor is left, or hidden. */
+  pauseAndRest(): void {
+    this.pause();
+    this.sound.rest();
   }
 
   /**

@@ -164,6 +164,47 @@ pub fn shrink_factor_for_tracking(frame_width_in_pixels: usize) -> usize {
         .max(1)
 }
 
+/// A frame made ready for the [`RegionTracker`]: the image and its smaller sizes.
+///
+/// Making it ready does not depend on the other frames: another thread can do it
+/// ahead of the tracker ([`RegionTracker::track_prepared`]), which gives each
+/// frame back once it no longer needs it. Filling one again ([`Self::refill`]) is
+/// much faster than making a new one, whose memory the system has to hand out.
+#[derive(Debug, Clone)]
+pub struct TrackingFrame {
+    pyramid: ImagePyramid,
+}
+
+impl Default for TrackingFrame {
+    /// A frame with no pixel, to be filled.
+    fn default() -> Self {
+        Self::new(GreyImage::default())
+    }
+}
+
+impl TrackingFrame {
+    /// Makes `image` ready.
+    pub fn new(image: GreyImage) -> Self {
+        Self {
+            pyramid: ImagePyramid::new(image, PYRAMID_SMALLEST_SIDE_IN_PIXELS),
+        }
+    }
+
+    /// Makes another image ready in this frame's memory: `fill` writes it over
+    /// the one there.
+    ///
+    /// # Errors
+    ///
+    /// `fill`'s. The frame then shows nothing in particular, and can be filled
+    /// again.
+    pub fn refill<Error>(
+        &mut self,
+        fill: impl FnOnce(&mut GreyImage) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.pyramid.refill(PYRAMID_SMALLEST_SIDE_IN_PIXELS, fill)
+    }
+}
+
 /// A detection: where the filter puts the region, and how clearly.
 #[derive(Debug, Clone, Copy)]
 struct Detection {
@@ -218,7 +259,8 @@ struct Detection {
 /// The tracker answers in the coordinates of the images it is given. To track a
 /// full-HD video, shrink its frames with [`GreyImage::from_luma_shrunk`] and
 /// [`shrink_factor_for_tracking`] first: following a face needs no more than
-/// about 640 pixels of width, and it is several times faster.
+/// about 640 pixels of width, and it is several times faster. A program with
+/// several threads makes the frames ready on another one ([`TrackingFrame`]).
 pub struct RegionTracker {
     filter: CorrelationFilter,
     region: Region,
@@ -251,10 +293,27 @@ impl std::fmt::Debug for RegionTracker {
 
 impl RegionTracker {
     /// Starts tracking `region`, selected on `first_frame`.
+    ///
+    /// # Errors
+    ///
+    /// The region cannot be followed: too small, outside the frame, or uniform.
     pub fn start(first_frame: GreyImage, region: Region) -> Result<Self, TrackingError> {
-        check_region_can_be_tracked(&first_frame, &region)?;
-        let (frame_width, frame_height) = (first_frame.width(), first_frame.height());
-        let pyramid = ImagePyramid::new(first_frame, PYRAMID_SMALLEST_SIDE_IN_PIXELS);
+        Self::start_prepared(TrackingFrame::new(first_frame), region)
+    }
+
+    /// [`Self::start`] on a frame made ready beforehand.
+    ///
+    /// # Errors
+    ///
+    /// The region cannot be followed: too small, outside the frame, or uniform.
+    pub fn start_prepared(
+        first_frame: TrackingFrame,
+        region: Region,
+    ) -> Result<Self, TrackingError> {
+        let pyramid = first_frame.pyramid;
+        let image = pyramid.level(0);
+        check_region_can_be_tracked(image, &region)?;
+        let (frame_width, frame_height) = (image.width(), image.height());
         let filter = CorrelationFilter::train(&pyramid, filter_window(region.center(), &region))
             .ok_or(TrackingError::RegionWithoutTexture)?;
         let appearance = AppearanceTemplate::capture(&pyramid, &region)
@@ -280,22 +339,43 @@ impl RegionTracker {
     }
 
     /// Finds the region in the next frame.
+    ///
+    /// # Errors
+    ///
+    /// The frame does not have the size of the first one.
     pub fn track(&mut self, frame: GreyImage) -> Result<TrackedRegion, TrackingError> {
-        if (frame.width(), frame.height()) != (self.frame_width, self.frame_height) {
+        let (tracked, _) = self.track_prepared(TrackingFrame::new(frame))?;
+        Ok(tracked)
+    }
+
+    /// [`Self::track`] with a frame made ready beforehand. Gives back the frame
+    /// before it, which is no longer needed, to be filled again.
+    ///
+    /// # Errors
+    ///
+    /// The frame does not have the size of the first one.
+    pub fn track_prepared(
+        &mut self,
+        frame: TrackingFrame,
+    ) -> Result<(TrackedRegion, TrackingFrame), TrackingError> {
+        let pyramid = frame.pyramid;
+        let (width, height) = (pyramid.level(0).width(), pyramid.level(0).height());
+        if (width, height) != (self.frame_width, self.frame_height) {
             return Err(TrackingError::FrameSizeChanged {
-                width: frame.width(),
-                height: frame.height(),
+                width,
+                height,
                 expected_width: self.frame_width,
                 expected_height: self.frame_height,
             });
         }
-        let pyramid = ImagePyramid::new(frame, PYRAMID_SMALLEST_SIDE_IN_PIXELS);
         let tracked = match self.lost_frames_in_a_row {
             Some(_) => self.look_for_lost_region(&pyramid),
             None => self.follow_region(&pyramid),
         };
-        self.previous_frame = pyramid;
-        Ok(tracked)
+        let spent_frame = TrackingFrame {
+            pyramid: std::mem::replace(&mut self.previous_frame, pyramid),
+        };
+        Ok((tracked, spent_frame))
     }
 
     fn follow_region(&mut self, pyramid: &ImagePyramid) -> TrackedRegion {
@@ -509,10 +589,13 @@ impl RegionTracker {
             * (RECOVERY_SEARCH_START_IN_REGION_SIDES
                 + RECOVERY_SEARCH_GROWTH_IN_REGION_SIDES_PER_FRAME * searches_before as f32)
                 .min(RECOVERY_SEARCH_MAXIMUM_IN_REGION_SIDES);
-        let best_match = [&self.initial_appearance, &self.recent_appearance]
-            .into_iter()
-            .filter_map(|appearance| appearance.search(pyramid, &self.region, search_radius))
-            .max_by(|first, second| first.similarity.total_cmp(&second.similarity));
+        let best_match = AppearanceTemplate::search_for_either(
+            &self.initial_appearance,
+            &self.recent_appearance,
+            pyramid,
+            &self.region,
+            search_radius,
+        );
         if let Some(candidate) =
             best_match.filter(|candidate| candidate.similarity >= MINIMUM_RECOVERY_SIMILARITY)
             && let Some(detection) = self
@@ -737,6 +820,53 @@ mod tests {
             confirmed.region.center_distance_to(&plate) < 1.5,
             "{confirmed:?}"
         );
+    }
+
+    #[test]
+    fn frames_made_ready_and_filled_again_are_tracked_the_same() {
+        use crate::synthetic_scenes::{SceneFrame, SceneObject};
+        let object =
+            |index: usize| Region::from_top_left(60.0 + 3.0 * index as f32, 90.0, 40.0, 48.0);
+        let frame_at = |index: usize| {
+            SceneFrame {
+                width: 320,
+                height: 240,
+                background_seed: 3,
+                background_offset_in_pixels: 0.0,
+                object: Some(SceneObject {
+                    region: object(index),
+                    texture_seed: 4,
+                }),
+                // Hides the object for a while: it is lost, then found again.
+                obstacle: (5..12)
+                    .contains(&index)
+                    .then(|| object(index).scaled_by(1.5)),
+            }
+            .render()
+        };
+        let mut alone = RegionTracker::start(frame_at(0), object(0)).unwrap();
+        let mut ahead = RegionTracker::start(frame_at(0), object(0)).unwrap();
+        let mut spent_frame = TrackingFrame::default();
+        let mut states = Vec::new();
+        for index in 1..24 {
+            let mut frame = spent_frame;
+            frame
+                .refill(|image| {
+                    *image = frame_at(index);
+                    Ok::<(), ()>(())
+                })
+                .unwrap();
+            let (tracked, spent) = ahead.track_prepared(frame).unwrap();
+            assert_eq!(tracked, alone.track(frame_at(index)).unwrap(), "{index}");
+            spent_frame = spent;
+            states.push(tracked.state);
+        }
+        assert!(states.contains(&TrackingState::Lost));
+        assert_eq!(states.last(), Some(&TrackingState::Confident));
+        assert!(matches!(
+            ahead.track_prepared(TrackingFrame::default()),
+            Err(TrackingError::FrameSizeChanged { width: 0, .. })
+        ));
     }
 
     #[test]

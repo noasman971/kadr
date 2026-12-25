@@ -6,17 +6,17 @@
 //! 2. [`track_region`] decodes that part of the file and follows the region
 //!    with `kadr-vision`'s `RegionTracker`, **forwards** to the end and
 //!    **backwards** to the start from the selected frame, on frames shrunk to
-//!    about 640 pixels wide. Both passes run at the same time, each with a
-//!    thread decoding its frames ahead of its tracker (`passes.rs`). The
-//!    track is smoothed, then turned into the
+//!    about 640 pixels wide. Both passes run at the same time, each with threads
+//!    decoding its frames and making them ready ahead of its tracker
+//!    (`passes.rs`). The track is smoothed, then turned into the
 //!    [`RegionSample`]s of a [`TrackedBlur`]: one sample per frame where the
 //!    motion is not a straight line, fewer where it is.
 //! 3. [`export_tracking_debug_video`] draws the tracked box and its confidence on
 //!    every frame, to check an analysis by eye.
 //!
-//! Backwards tracking decodes the file in chunks of [`BACKWARD_CHUNK_IN_FRAMES`]
-//! frames, each chunk read forwards then tracked in reverse: decoders are fast
-//! forwards and slow backwards.
+//! Backwards tracking decodes the file in chunks of a few seconds, each chunk
+//! read forwards then tracked in reverse: decoders are fast forwards and slow
+//! backwards.
 //!
 //! See `docs/tracking-and-blur.md`.
 
@@ -43,8 +43,8 @@ use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_media::{MediaBackend, MediaError};
 use kadr_vision::{
-    GreyImage, MINIMUM_REGION_SIDE_IN_PIXELS, Region, RegionTracker, TrackedRegion, TrackingError,
-    TrackingState, shrink_factor_for_tracking, smooth_track,
+    MINIMUM_REGION_SIDE_IN_PIXELS, Region, RegionTracker, TrackedRegion, TrackingError,
+    TrackingFrame, TrackingState, shrink_factor_for_tracking, smooth_track,
 };
 
 use crate::frame_reading::FrameReadingError;
@@ -53,10 +53,6 @@ pub use debug_video::{DebugVideoRequest, export_tracking_debug_video};
 
 use crate::clip_geometry::clip_source_time_shown_at;
 use crate::export::clip_layers::timeline_range_showing;
-
-/// Frames decoded at once when tracking backwards (about one second of video,
-/// 30 small grey images in memory).
-pub const BACKWARD_CHUNK_IN_FRAMES: u64 = 30;
 
 /// What to track.
 #[derive(Debug, Clone, PartialEq)]
@@ -569,7 +565,9 @@ pub fn minimum_selection_side_in_pixels(picture_width: u32) -> f32 {
 /// How far the analysis has gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrackingProgress {
-    /// Frames analysed so far.
+    /// Frames analysed so far: all of them only once nothing is left to do. While
+    /// a region is tracked, a frame decoded and not tracked yet counts for half:
+    /// frames are decoded well ahead of the tracker.
     pub analysed_frame_count: u64,
     /// Frames to analyse in all.
     pub total_frame_count: u64,
@@ -824,8 +822,8 @@ impl ProgressCounter<'_> {
 
 /// Follows `request.selection` through the requested part of the video.
 ///
-/// `on_progress` is called after every frame; `cancellation` is checked before
-/// every frame.
+/// `on_progress` is called several times a second while the analysis goes on;
+/// `cancellation` is checked before every frame.
 ///
 /// # Errors
 ///
@@ -848,14 +846,9 @@ pub fn track_region(
         on_progress,
         cancellation,
     };
-    let passes::PassAnswers { backward, forward } = passes::track_both_ways(
-        backend,
-        request,
-        frames,
-        selection,
-        shrink_factor,
-        &mut counter,
-    )?;
+    let source = passes::FrameSource::new(backend, request, shrink_factor);
+    let passes::PassAnswers { backward, forward } =
+        passes::track_both_ways(source, frames, selection, &mut counter)?;
 
     let selection_answer = TrackedRegion {
         region: selection,
@@ -913,13 +906,13 @@ pub fn track_region(
 /// Where both passes start: the selected frame and region.
 struct TrackingStart<'a> {
     request: &'a RegionTrackingRequest,
-    image: GreyImage,
+    frame: TrackingFrame,
     selection: Region,
 }
 
 impl TrackingStart<'_> {
     fn start_tracker(&self) -> Result<RegionTracker, RegionTrackingError> {
-        RegionTracker::start(self.image.clone(), self.selection)
+        RegionTracker::start_prepared(self.frame.clone(), self.selection)
             .map_err(|error| from_tracking_error(error, self.request))
     }
 }

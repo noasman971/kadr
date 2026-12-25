@@ -6,11 +6,13 @@
 
 //!
 //! [`UnreliableVideos`] stands for a phone short of decoders, which no real file
-//! can show on the computer.
+//! can show on the computer; [`DrawnVideo`] is a video a test draws frame by
+//! frame, errors included.
 
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::expect_used)]
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -165,6 +167,147 @@ impl MediaBackend for UnreliableVideos {
             opened_after: self.decoders.times_taken_back.load(Ordering::SeqCst),
             decoders: Arc::clone(&self.decoders),
         }))
+    }
+
+    fn decode_audio_segment(
+        &self,
+        request: &AudioSegmentRequest,
+    ) -> Result<AudioBuffer, MediaError> {
+        Err(MediaError::NoAudioStream {
+            file_path: request.file_path.clone(),
+        })
+    }
+
+    fn create_export_sink(
+        &self,
+        _: &ExportSinkSettings,
+    ) -> Result<Box<dyn ExportSink>, MediaError> {
+        Err(MediaError::InvalidRequest {
+            reason: "nothing is exported".to_string(),
+        })
+    }
+}
+
+/// Draws a frame of a [`DrawnVideo`], or says why it cannot be read.
+type DrawFrame = dyn Fn(u64) -> Result<VideoFrame, MediaError> + Send + Sync;
+
+/// A video at 30 frames per second whose frames are drawn by the test as they are
+/// read, for the analyses that read a video on several threads: it tells whether
+/// they closed it, and how many decoding threads they asked for.
+pub(crate) struct DrawnVideo {
+    draw: Arc<DrawFrame>,
+    /// Whether opening it fails.
+    is_missing: bool,
+    counts: Arc<DrawnVideoCounts>,
+}
+
+#[derive(Default)]
+struct DrawnVideoCounts {
+    open: AtomicUsize,
+    frames_read: AtomicUsize,
+    decoding_threads: Mutex<Vec<usize>>,
+}
+
+impl DrawnVideo {
+    /// The video whose frame number `index` is `draw(index)`.
+    pub(crate) fn new(
+        draw: impl Fn(u64) -> Result<VideoFrame, MediaError> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            draw: Arc::new(draw),
+            is_missing: false,
+            counts: Arc::default(),
+        }
+    }
+
+    /// A video that cannot be opened.
+    pub(crate) fn missing() -> Self {
+        Self {
+            is_missing: true,
+            ..Self::new(|_| Err(Self::broken_frame()))
+        }
+    }
+
+    /// The error of a frame that cannot be read.
+    pub(crate) fn broken_frame() -> MediaError {
+        MediaError::DecodingFailed {
+            file_path: PathBuf::from("drawn.mp4"),
+            reason: "this frame is broken".to_string(),
+        }
+    }
+
+    /// Whether someone still has it open.
+    pub(crate) fn is_open(&self) -> bool {
+        self.counts.open.load(Ordering::SeqCst) > 0
+    }
+
+    /// How many threads each source opened for an analysis may decode on, the
+    /// fewest first.
+    pub(crate) fn decoding_threads(&self) -> Vec<usize> {
+        let mut thread_counts = self
+            .counts
+            .decoding_threads
+            .lock()
+            .expect("no test thread panicked")
+            .clone();
+        thread_counts.sort_unstable();
+        thread_counts
+    }
+
+    /// How many frames were read so far, the failed ones included.
+    pub(crate) fn frames_read(&self) -> usize {
+        self.counts.frames_read.load(Ordering::SeqCst)
+    }
+}
+
+struct DrawnVideoSource {
+    draw: Arc<DrawFrame>,
+    counts: Arc<DrawnVideoCounts>,
+}
+
+impl VideoFrameSource for DrawnVideoSource {
+    fn frame_at(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+        self.counts.frames_read.fetch_add(1, Ordering::SeqCst);
+        (self.draw)(FrameRate::FPS_30.frame_index_at(source_time)).map(Arc::new)
+    }
+}
+
+impl Drop for DrawnVideoSource {
+    fn drop(&mut self) {
+        self.counts.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl MediaBackend for DrawnVideo {
+    fn probe(&self, file_path: &Path) -> Result<MediaAssetDescription, MediaError> {
+        Ok(UnreliableVideos::description_of(file_path))
+    }
+
+    fn open_video_source(&self, file_path: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        if self.is_missing {
+            return Err(MediaError::NoVideoStream {
+                file_path: file_path.to_path_buf(),
+            });
+        }
+        self.counts.open.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(DrawnVideoSource {
+            draw: Arc::clone(&self.draw),
+            counts: Arc::clone(&self.counts),
+        }))
+    }
+
+    fn open_video_source_for_analysis(
+        &self,
+        file_path: &Path,
+        _: Option<PictureSize>,
+        most_threads: NonZeroUsize,
+    ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        self.counts
+            .decoding_threads
+            .lock()
+            .expect("no test thread panicked")
+            .push(most_threads.get());
+        self.open_video_source(file_path)
     }
 
     fn decode_audio_segment(

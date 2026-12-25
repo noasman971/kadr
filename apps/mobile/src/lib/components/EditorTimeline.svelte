@@ -111,6 +111,7 @@
   } from "../editing/titleLanes";
   import { thumbnailTilesOf, tileWidthFor } from "../editing/thumbnailTiles";
   import { waveformBarsOf } from "../editing/waveformBars";
+  import { visibleClipsOf } from "../editing/visibleClips";
   import { WaveformCache } from "../editing/waveformCache";
   import {
     edgeUnderFinger,
@@ -366,7 +367,56 @@
     landed: number | null;
   }
 
+  /** The theme's values read so far: it never changes (decision record 0145), and asking the page takes longer than drawing a clip. */
+  const themeValues = new Map<string, string>();
+
+  /** The theme's value `name`, for example a colour. */
+  function themeValue(name: string): string {
+    const known = themeValues.get(name);
+    if (known !== undefined || !canvas) {
+      return known ?? "";
+    }
+    const value = getComputedStyle(canvas).getPropertyValue(name).trim();
+    if (value !== "") {
+      themeValues.set(name, value);
+    }
+    return value;
+  }
+
+  /** Draws the timeline, on a canvas as large as its place on the screen. */
   function draw(
+    playheadTicks: number,
+    zoom: number,
+    width: number,
+    height: number,
+    selectedClipId: number | null,
+    changing: Changing,
+  ): void {
+    const context = canvas?.getContext("2d");
+    if (!canvas || !context || width === 0 || height === 0) {
+      return;
+    }
+    const ratio = window.devicePixelRatio;
+    const [pixelWidth, pixelHeight] = [Math.round(width * ratio), Math.round(height * ratio)];
+    // Only when its size changed: a canvas given a size gets new memory, at each frame of a slide otherwise.
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+    }
+    // What a drawing leaves behind (its font, its line ends) is not for the next one.
+    context.save();
+    context.clearRect(0, 0, pixelWidth, pixelHeight);
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    try {
+      drawTimeline(context, playheadTicks, zoom, width, height, selectedClipId, changing);
+    } finally {
+      context.restore();
+    }
+  }
+
+  /** Draws the timeline on an empty `context`, in CSS pixels. */
+  function drawTimeline(
+    context: CanvasRenderingContext2D,
     playheadTicks: number,
     zoom: number,
     width: number,
@@ -374,17 +424,7 @@
     selectedClipId: number | null,
     { trimmed, cueTrimmed, titleChanged, audioDragged, reordered, landed }: Changing,
   ): void {
-    const context = canvas?.getContext("2d");
-    if (!canvas || !context || width === 0 || height === 0) {
-      return;
-    }
-    const ratio = window.devicePixelRatio;
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(height * ratio);
-    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    const styles = getComputedStyle(canvas);
-    const color = (name: string) => styles.getPropertyValue(name).trim();
-    context.clearRect(0, 0, width, height);
+    const color = themeValue;
     const where: TimelinePlace = { centerX: width / 2, playheadTicks, pixelsPerSecond: zoom };
     const track = view ? mainTrackOf(view) : null;
     const layout = timelineLanesOf(subtitleTracks.length, height, heightAboveSubtitles(), BOTTOM_MARGIN, audioLaneCount);
@@ -931,7 +971,8 @@
     cueTrimmed: typeof cueTrim,
     color: (name: string) => string,
   ): void {
-    for (const cue of cues) {
+    // A cue under a finger may be seen where it was not: then none is left out.
+    for (const cue of cueTrimmed ? cues : visibleClipsOf(cues, where, width)) {
       const times =
         cueTrimmed && cueTrimmed.clipId === cue.id
           ? cueTrimmed.times

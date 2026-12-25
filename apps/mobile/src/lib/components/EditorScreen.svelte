@@ -140,7 +140,7 @@
   onMount(() => {
     const pauseWhenHidden = () => {
       if (document.hidden) {
-        editorSession.pause();
+        editorSession.pauseAndRest();
         editorSession.soundFinder.stopListening();
       }
     };
