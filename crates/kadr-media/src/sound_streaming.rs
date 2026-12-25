@@ -1,6 +1,8 @@
 //! Handing a range of decoded sound over piece by piece, in the exact length
 //! asked for: what the backends' `stream_audio_segment` share.
 
+use std::ops::ControlFlow;
+
 use crate::audio_buffer::STEREO_CHANNEL_COUNT;
 #[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
 use crate::audio_buffer::sample_index_at;
@@ -16,40 +18,60 @@ pub(crate) const SILENCE_PIECE_IN_FRAMES: usize = 4_096;
 #[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
 const MICROSECONDS_PER_SECOND: i128 = 1_000_000;
 
-/// Calls `give` with `frame_count` samples per channel of silence, in pieces.
-fn give_silence(frame_count: usize, mut give: impl FnMut(&[f32])) {
+/// Calls `give` with `frame_count` samples per channel of silence, in pieces,
+/// until it stops.
+fn give_silence(frame_count: usize, mut give: impl FnMut(&[f32]) -> ControlFlow<()>) {
     let silence = [0.0; SILENCE_PIECE_IN_FRAMES * STEREO_CHANNEL_COUNT];
     let mut frames_left = frame_count;
     while frames_left > 0 {
         let piece_frames = frames_left.min(SILENCE_PIECE_IN_FRAMES);
-        give(&silence[..piece_frames * STEREO_CHANNEL_COUNT]);
+        if give(&silence[..piece_frames * STEREO_CHANNEL_COUNT]).is_break() {
+            return;
+        }
         frames_left -= piece_frames;
     }
 }
 
 /// Where a segment's sound goes, cut or padded with silence to its exact length.
 pub(crate) struct ExactLengthOutput<'receiver> {
-    /// Samples per channel still to give.
+    /// Samples per channel still to give; none once `on_samples` stopped.
     frames_left: usize,
-    on_samples: &'receiver mut dyn FnMut(&[f32]),
+    is_stopped: bool,
+    on_samples: &'receiver mut dyn FnMut(&[f32]) -> ControlFlow<()>,
 }
 
 impl<'receiver> ExactLengthOutput<'receiver> {
-    /// Gives `frame_count` samples per channel to `on_samples`, in all.
-    pub(crate) fn new(frame_count: usize, on_samples: &'receiver mut dyn FnMut(&[f32])) -> Self {
+    /// Gives `frame_count` samples per channel to `on_samples`, in all, until it
+    /// stops.
+    pub(crate) fn new(
+        frame_count: usize,
+        on_samples: &'receiver mut dyn FnMut(&[f32]) -> ControlFlow<()>,
+    ) -> Self {
         Self {
             frames_left: frame_count,
+            is_stopped: false,
             on_samples,
         }
+    }
+
+    /// Whether whoever receives the sound wants no more of it.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.is_stopped
     }
 
     /// Hands over the next interleaved stereo samples, those past the end left out.
     pub(crate) fn give(&mut self, interleaved_samples: &[f32]) {
         let frame_count = (interleaved_samples.len() / STEREO_CHANNEL_COUNT).min(self.frames_left);
-        if frame_count > 0 {
-            (self.on_samples)(&interleaved_samples[..frame_count * STEREO_CHANNEL_COUNT]);
-            self.frames_left -= frame_count;
+        if frame_count == 0 {
+            return;
         }
+        let answer = (self.on_samples)(&interleaved_samples[..frame_count * STEREO_CHANNEL_COUNT]);
+        self.is_stopped = answer.is_break();
+        self.frames_left = if self.is_stopped {
+            0
+        } else {
+            self.frames_left - frame_count
+        };
     }
 
     /// Pads a sound that ended early with silence.
@@ -111,6 +133,11 @@ impl SoundFitter {
             let silent_frames = usize::try_from(lead_in_in_samples.unsigned_abs());
             give_silence(silent_frames.unwrap_or(usize::MAX), |silence| {
                 fitter.push(silence, output);
+                if output.is_stopped() {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
             });
         }
         fitter
@@ -170,6 +197,7 @@ mod tests {
                 let mut on_samples = |samples: &[f32]| {
                     given.extend_from_slice(samples);
                     longest_piece = longest_piece.max(samples.len());
+                    ControlFlow::Continue(())
                 };
                 let mut output = ExactLengthOutput::new(length, &mut on_samples);
                 let mut fitter = SoundFitter::start(lead_in, source_rate, OUTPUT_RATE, &mut output);
@@ -227,8 +255,41 @@ mod tests {
     #[test]
     fn nothing_decoded_gives_silence_of_the_exact_length() {
         let mut given = Vec::new();
-        let mut on_samples = |samples: &[f32]| given.extend_from_slice(samples);
+        let mut on_samples = |samples: &[f32]| {
+            given.extend_from_slice(samples);
+            ControlFlow::Continue(())
+        };
         ExactLengthOutput::new(10_001, &mut on_samples).finish();
         assert_eq!(given, vec![0.0; 10_001 * STEREO_CHANNEL_COUNT]);
+    }
+
+    #[test]
+    fn nothing_more_is_given_once_the_receiver_stopped() {
+        let mut call_count = 0;
+        let mut stop_at_the_second = |_: &[f32]| {
+            call_count += 1;
+            if call_count == 2 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let mut output = ExactLengthOutput::new(100_000, &mut stop_at_the_second);
+        for is_stopped_after in [false, true, true] {
+            output.give(&[0.5; 64]);
+            assert_eq!(output.is_stopped(), is_stopped_after);
+        }
+        // Neither the rest nor the silence that would pad it.
+        output.finish();
+        assert_eq!(call_count, 2);
+
+        // Stopped in the middle of the silence.
+        let mut silent_pieces = 0;
+        let mut stop_at_once = |_: &[f32]| {
+            silent_pieces += 1;
+            ControlFlow::Break(())
+        };
+        ExactLengthOutput::new(100_000, &mut stop_at_once).finish();
+        assert_eq!(silent_pieces, 1);
     }
 }

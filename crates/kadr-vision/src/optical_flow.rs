@@ -58,6 +58,9 @@ const GRID_MARGIN_FRACTION: f32 = 0.2;
 /// Half-side of the window followed around each point (15 × 15 pixels).
 const WINDOW_HALF_SIDE_IN_PIXELS: i32 = 7;
 
+/// Side of that window.
+const WINDOW_SIDE_IN_PIXELS: usize = 2 * WINDOW_HALF_SIDE_IN_PIXELS as usize + 1;
+
 /// Coarsest pyramid level ever used. Level 3 shrinks motions eight times.
 const COARSEST_LEVEL: usize = 3;
 
@@ -294,46 +297,107 @@ fn follow_point(
     Some(motion)
 }
 
+/// A value for each pixel of the window around a point, row after row.
+type WindowValues = [[f32; WINDOW_SIDE_IN_PIXELS]; WINDOW_SIDE_IN_PIXELS];
+
+/// The positions of the window's columns (or rows) around `center` along one
+/// axis, all moved by `shift`.
+fn window_positions(center: f32, shift: f32) -> [f32; WINDOW_SIDE_IN_PIXELS] {
+    std::array::from_fn(|index| center + (index as i32 - WINDOW_HALF_SIDE_IN_PIXELS) as f32 + shift)
+}
+
+/// The window around a point of the frame it is followed from: what the other
+/// frame is compared with at every step.
+struct FollowedWindow {
+    values: WindowValues,
+    /// The horizontal and vertical brightness slopes, per pixel (central
+    /// differences, as [`GreyImage::gradient`] gives them).
+    slopes_x: WindowValues,
+    slopes_y: WindowValues,
+}
+
+impl FollowedWindow {
+    fn around(image: &GreyImage, point: Point) -> Self {
+        let columns = image.columns_at(window_positions(point.x, 0.0));
+        let rows = image.rows_at(window_positions(point.y, 0.0));
+        let half_difference_between = |after: WindowValues, before: WindowValues| {
+            std::array::from_fn(|row| {
+                std::array::from_fn(|column| (after[row][column] - before[row][column]) / 2.0)
+            })
+        };
+        let at_columns_moved_by = |shift: f32| {
+            image.sample_grid(&image.columns_at(window_positions(point.x, shift)), &rows)
+        };
+        let at_rows_moved_by = |shift: f32| {
+            image.sample_grid(&columns, &image.rows_at(window_positions(point.y, shift)))
+        };
+        Self {
+            values: image.sample_grid(&columns, &rows),
+            slopes_x: half_difference_between(at_columns_moved_by(1.0), at_columns_moved_by(-1.0)),
+            slopes_y: half_difference_between(at_rows_moved_by(1.0), at_rows_moved_by(-1.0)),
+        }
+    }
+
+    /// `ΣIx²`, `ΣIxIy` and `ΣIy²` over the window, added row after row.
+    fn slope_matrix(&self) -> (f32, f32, f32) {
+        let (mut xx, mut xy, mut yy) = (0.0_f32, 0.0_f32, 0.0_f32);
+        let slopes = self.slopes_x.iter().zip(&self.slopes_y);
+        for (slope_x, slope_y) in slopes.flat_map(|(row_x, row_y)| row_x.iter().zip(row_y)) {
+            xx += slope_x * slope_x;
+            xy += slope_x * slope_y;
+            yy += slope_y * slope_y;
+        }
+        (xx, xy, yy)
+    }
+
+    /// `ΣIx·e` and `ΣIy·e` over the window, `e` being how much brighter it is
+    /// than `other`. The products of a row are computed together (vector
+    /// instructions), then added one by one: a sum of `f32` depends on its order.
+    fn mismatch_with(&self, other: &WindowValues) -> (f32, f32) {
+        let (mut mismatch_x, mut mismatch_y) = (0.0_f32, 0.0_f32);
+        for row in 0..WINDOW_SIDE_IN_PIXELS {
+            let (values, others) = (&self.values[row], &other[row]);
+            let (slopes_x, slopes_y) = (&self.slopes_x[row], &self.slopes_y[row]);
+            let differences: [f32; WINDOW_SIDE_IN_PIXELS] =
+                std::array::from_fn(|column| values[column] - others[column]);
+            let products_x: [f32; WINDOW_SIDE_IN_PIXELS] =
+                std::array::from_fn(|column| differences[column] * slopes_x[column]);
+            let products_y: [f32; WINDOW_SIDE_IN_PIXELS] =
+                std::array::from_fn(|column| differences[column] * slopes_y[column]);
+            for (product_x, product_y) in products_x.iter().zip(&products_y) {
+                mismatch_x += product_x;
+                mismatch_y += product_y;
+            }
+        }
+        (mismatch_x, mismatch_y)
+    }
+}
+
 /// Lucas-Kanade steps on one level, starting from `initial_motion`.
+///
+/// Every point goes through here once per level and per way, several steps each
+/// time: its windows are read as grids ([`GreyImage::sample_grid`]), not value by
+/// value, which took more than half of the tracker's time.
 fn refine_motion(
     from: &GreyImage,
     to: &GreyImage,
     point: Point,
     initial_motion: (f32, f32),
 ) -> Option<(f32, f32)> {
-    let offsets: Vec<(f32, f32)> = (-WINDOW_HALF_SIDE_IN_PIXELS..=WINDOW_HALF_SIDE_IN_PIXELS)
-        .flat_map(|dy| {
-            (-WINDOW_HALF_SIDE_IN_PIXELS..=WINDOW_HALF_SIDE_IN_PIXELS)
-                .map(move |dx| (dx as f32, dy as f32))
-        })
-        .collect();
-    let window: Vec<(f32, f32, f32)> = offsets
-        .iter()
-        .map(|&(dx, dy)| {
-            let (x, y) = (point.x + dx, point.y + dy);
-            let (slope_x, slope_y) = from.gradient(x, y);
-            (from.sample(x, y), slope_x, slope_y)
-        })
-        .collect();
-    let (mut xx, mut xy, mut yy) = (0.0_f32, 0.0_f32, 0.0_f32);
-    for &(_, slope_x, slope_y) in &window {
-        xx += slope_x * slope_x;
-        xy += slope_x * slope_y;
-        yy += slope_y * slope_y;
-    }
+    let window = FollowedWindow::around(from, point);
+    let (xx, xy, yy) = window.slope_matrix();
     let smallest_eigenvalue = (xx + yy - ((xx - yy).powi(2) + 4.0 * xy * xy).sqrt()) / 2.0;
-    if smallest_eigenvalue < MINIMUM_TEXTURE_PER_PIXEL * window.len() as f32 {
+    let pixel_count = (WINDOW_SIDE_IN_PIXELS * WINDOW_SIDE_IN_PIXELS) as f32;
+    if smallest_eigenvalue < MINIMUM_TEXTURE_PER_PIXEL * pixel_count {
         return None;
     }
     let determinant = xx * yy - xy * xy;
     let mut motion = initial_motion;
     for _ in 0..MAXIMUM_STEPS_PER_LEVEL {
-        let (mut mismatch_x, mut mismatch_y) = (0.0_f32, 0.0_f32);
-        for (&(dx, dy), &(value, slope_x, slope_y)) in offsets.iter().zip(&window) {
-            let difference = value - to.sample(point.x + dx + motion.0, point.y + dy + motion.1);
-            mismatch_x += difference * slope_x;
-            mismatch_y += difference * slope_y;
-        }
+        let (mismatch_x, mismatch_y) = window.mismatch_with(&to.sample_grid(
+            &to.columns_at(window_positions(point.x, motion.0)),
+            &to.rows_at(window_positions(point.y, motion.1)),
+        ));
         let step = (
             (yy * mismatch_x - xy * mismatch_y) / determinant,
             (xx * mismatch_y - xy * mismatch_x) / determinant,
@@ -455,6 +519,88 @@ mod tests {
         .unwrap();
         // Only the moving half counts, and it did not change size.
         assert!((motion.scale_change - 1.0).abs() < 0.002, "{motion:?}");
+    }
+
+    /// [`refine_motion`] as its definition says: every value of the window read
+    /// on its own, with [`GreyImage::sample`]. Slow, and the reference.
+    fn refine_motion_value_by_value(
+        from: &GreyImage,
+        to: &GreyImage,
+        point: Point,
+        initial_motion: (f32, f32),
+    ) -> Option<(f32, f32)> {
+        let half_side = WINDOW_HALF_SIDE_IN_PIXELS;
+        let offsets: Vec<(f32, f32)> = (-half_side..=half_side)
+            .flat_map(|dy| (-half_side..=half_side).map(move |dx| (dx as f32, dy as f32)))
+            .collect();
+        let window: Vec<(f32, f32, f32)> = offsets
+            .iter()
+            .map(|&(dx, dy)| {
+                let (x, y) = (point.x + dx, point.y + dy);
+                let (slope_x, slope_y) = from.gradient(x, y);
+                (from.sample(x, y), slope_x, slope_y)
+            })
+            .collect();
+        let (mut xx, mut xy, mut yy) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for &(_, slope_x, slope_y) in &window {
+            xx += slope_x * slope_x;
+            xy += slope_x * slope_y;
+            yy += slope_y * slope_y;
+        }
+        let smallest_eigenvalue = (xx + yy - ((xx - yy).powi(2) + 4.0 * xy * xy).sqrt()) / 2.0;
+        if smallest_eigenvalue < MINIMUM_TEXTURE_PER_PIXEL * window.len() as f32 {
+            return None;
+        }
+        let determinant = xx * yy - xy * xy;
+        let mut motion = initial_motion;
+        for _ in 0..MAXIMUM_STEPS_PER_LEVEL {
+            let (mut mismatch_x, mut mismatch_y) = (0.0_f32, 0.0_f32);
+            for (&(dx, dy), &(value, slope_x, slope_y)) in offsets.iter().zip(&window) {
+                let difference =
+                    value - to.sample(point.x + dx + motion.0, point.y + dy + motion.1);
+                mismatch_x += difference * slope_x;
+                mismatch_y += difference * slope_y;
+            }
+            let step = (
+                (yy * mismatch_x - xy * mismatch_y) / determinant,
+                (xx * mismatch_y - xy * mismatch_x) / determinant,
+            );
+            motion = (motion.0 + step.0, motion.1 + step.1);
+            if step.0.hypot(step.1) < CONVERGED_STEP_IN_PIXELS {
+                break;
+            }
+        }
+        (motion.0.is_finite() && motion.1.is_finite()).then_some(motion)
+    }
+
+    #[test]
+    fn windows_read_as_grids_give_the_same_motions_to_the_bit() {
+        // Points everywhere, past the edges too, on every level down to images
+        // smaller than a window, with shifts that leave the picture.
+        let (previous, current) = (shifted_pyramid(0.0, 0.0), shifted_pyramid(2.7, -1.4));
+        let mut followed_count = 0;
+        for level in 0..previous.level_count() {
+            let (from, to) = (previous.level(level), current.level(level));
+            let (width, height) = (from.width() as f32, from.height() as f32);
+            for index in 0..400 {
+                let along = |multiplier: usize| (index * multiplier % 1009) as f32 / 1009.0;
+                let point = Point {
+                    x: along(37) * (width + 30.0) - 15.0,
+                    y: along(101) * (height + 30.0) - 15.0,
+                };
+                let motion = (along(53) * 24.0 - 12.0, along(211) * 24.0 - 12.0);
+                let expected = refine_motion_value_by_value(from, to, point, motion);
+                let bits =
+                    |motion: Option<(f32, f32)>| motion.map(|(x, y)| (x.to_bits(), y.to_bits()));
+                assert_eq!(
+                    bits(refine_motion(from, to, point, motion)),
+                    bits(expected),
+                    "level {level}, {point:?}, {motion:?}"
+                );
+                followed_count += usize::from(expected.is_some());
+            }
+        }
+        assert!(followed_count > 500, "{followed_count} windows had texture");
     }
 
     #[test]

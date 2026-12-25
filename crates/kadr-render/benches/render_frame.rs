@@ -16,6 +16,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
 use std::hint::black_box;
+use std::sync::Arc;
 use std::time::Duration;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
@@ -57,8 +58,8 @@ fn canvas(width_in_pixels: u32, height_in_pixels: u32) -> CanvasDescription {
 }
 
 fn render_frames(criterion: &mut Criterion) {
-    let video = video_picture(1280, 720);
-    let logo = logo_picture();
+    let video = Arc::new(video_picture(1280, 720));
+    let logo = Arc::new(logo_picture());
     let scaled_video = [VisualLayer {
         picture: &video,
         placement: LayerPlacement::FITTED,

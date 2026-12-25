@@ -26,6 +26,7 @@ mod video_encoding;
 mod video_proxy;
 mod video_source;
 
+use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -117,6 +118,19 @@ impl MediaBackend for FfmpegBackend {
         )?))
     }
 
+    fn open_video_source_for_analysis(
+        &self,
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+        most_threads: NonZeroUsize,
+    ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        Ok(Box::new(FfmpegVideoFrameSource::open(
+            file_path,
+            ReadingPurpose::Analysis { most_threads },
+            described_size,
+        )?))
+    }
+
     fn open_video_proxy(&self, file_path: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
         Ok(Box::new(FfmpegVideoFrameSource::open(
             file_path,
@@ -132,12 +146,12 @@ impl MediaBackend for FfmpegBackend {
         audio_segment::decode_audio_segment(request)
     }
 
-    fn stream_audio_segment(
+    fn stream_audio_segment_while(
         &self,
         request: &AudioSegmentRequest,
-        on_samples: &mut dyn FnMut(&[f32]),
+        on_samples: &mut dyn FnMut(&[f32]) -> ControlFlow<()>,
     ) -> Result<(), MediaError> {
-        audio_segment::stream_audio_segment(request, on_samples)
+        audio_segment::stream_audio_segment_while(request, on_samples)
     }
 
     fn create_export_sink(
@@ -232,9 +246,31 @@ enum DecoderThreading {
     /// after a jump only comes out once a frame per core has been read. For
     /// files read in order (export, playback).
     Frames,
+    /// The same on this many threads at most: for work in the background, which
+    /// must leave room for the preview.
+    FramesOnAtMost(NonZeroUsize),
     /// Parts (slices) of one frame at once: each frame comes out as soon as it
     /// is decoded. For proxies, written in slices and read with many jumps.
     Slices,
+}
+
+/// The most threads a decoder works on frames with, those FFmpeg starts by itself at
+/// most: each one holds pictures, 12 MB each for a 4K video.
+const MOST_FRAME_THREADS: usize = 16;
+
+impl DecoderThreading {
+    /// FFmpeg's settings for it, where a count of 0 means one thread per core.
+    fn settings(self) -> ffmpeg::codec::threading::Config {
+        use ffmpeg::codec::threading::{Config, Type};
+        match self {
+            Self::Frames => Config::kind(Type::Frame),
+            Self::FramesOnAtMost(thread_count) => Config {
+                count: thread_count.get().min(MOST_FRAME_THREADS),
+                ..Config::kind(Type::Frame)
+            },
+            Self::Slices => Config::kind(Type::Slice),
+        }
+    }
 }
 
 /// Opens the decoder of a file's picture stream.
@@ -245,11 +281,7 @@ fn open_picture_decoder(
 ) -> Result<PictureDecoder, MediaError> {
     let mut codec_context = ffmpeg::codec::context::Context::from_parameters(stream.parameters)
         .map_err(|error| decoding_failure(file_path, "reading the video parameters", error))?;
-    // One thread per core (a count of 0), on frames or on slices.
-    codec_context.set_threading(ffmpeg::codec::threading::Config::kind(match threading {
-        DecoderThreading::Frames => ffmpeg::codec::threading::Type::Frame,
-        DecoderThreading::Slices => ffmpeg::codec::threading::Type::Slice,
-    }));
+    codec_context.set_threading(threading.settings());
     let mut decoder = codec_context
         .decoder()
         .video()
@@ -275,4 +307,44 @@ fn is_still_image_format(input: &ffmpeg::format::context::Input) -> bool {
     let input_format = input.format();
     let format_name = input_format.name();
     format_name == "image2" || format_name.ends_with("_pipe")
+}
+
+#[cfg(test)]
+mod tests {
+    use kadr_core::time::{FrameRate, TimeSpan};
+
+    use super::known_files::{StreamKind, open_stream};
+    use super::*;
+    use crate::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
+
+    #[test]
+    fn a_decoder_starts_as_many_threads_as_it_may() {
+        let directory = tempfile::tempdir().unwrap();
+        let output_path = directory.path().join("barcode.mp4");
+        let duration = TimeSpan::from_milliseconds(500);
+        write_test_video(
+            &FfmpegBackend::new().unwrap(),
+            &TestVideoDescription {
+                output_path: output_path.clone(),
+                width_in_pixels: 320,
+                height_in_pixels: 240,
+                frame_rate: FrameRate::FPS_30,
+                duration,
+                audio_sample_rate_in_hertz: 48_000,
+                sound: BeepPattern::continuous(440.0, 0.1, duration),
+            },
+        )
+        .unwrap();
+        for most_threads in 1..=4 {
+            let threading =
+                DecoderThreading::FramesOnAtMost(NonZeroUsize::new(most_threads).unwrap());
+            // The decoder ends before the file it reads.
+            let (_input, stream) = open_stream(&output_path, StreamKind::Pictures).unwrap();
+            let opened = open_picture_decoder(stream, &output_path, threading).unwrap();
+            assert_eq!(opened.decoder.threading().count, most_threads);
+        }
+        // A large processor: no more than FFmpeg would start.
+        let many = DecoderThreading::FramesOnAtMost(NonZeroUsize::new(64).unwrap());
+        assert_eq!(many.settings().count, MOST_FRAME_THREADS);
+    }
 }

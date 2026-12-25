@@ -134,7 +134,10 @@ function standInEditor() {
       }
       if ((request.type === "addTitle" || request.type === "addTextTemplate" || request.type === "addTextEffect") && editor.view) {
         const added = { ...titleClip(9), text: { ...titleClip(9).text, text: request.text } } as ClipView;
-        editor.view.tracks[0]?.clips.push(added);
+        // A new view, as the back end answers: one shown is never changed in place.
+        const [titles, ...others] = editor.view.tracks;
+        const tracks = titles ? [{ ...titles, clips: [...titles.clips, added] }, ...others] : [];
+        editor.view = { ...editor.view, tracks };
         return [9];
       }
       return [];
@@ -519,7 +522,13 @@ describe("the selected title", () => {
     editor.selectedClipId = 5;
     const tool = new TitleTool(editor);
     let answerFirst: (overlay: TitleOverlay | null) => void = () => undefined;
-    const box = (x: number): TitleOverlay => ({ clipId: 5, pictureWidth: 100, pictureHeight: 50, pictureToCanvas: [1, 0, 0, 1, x, 0] });
+    const box = (x: number): TitleOverlay => ({
+      clipId: 5,
+      pictureWidth: 100,
+      pictureHeight: 50,
+      pictureToCanvas: [1, 0, 0, 1, x, 0],
+      restingBounds: [x, 0, x + 100, 50],
+    });
     backend.getTitleOverlay
       .mockReturnValueOnce(new Promise((resolve) => (answerFirst = resolve)))
       .mockResolvedValueOnce(box(2));

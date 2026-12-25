@@ -60,6 +60,11 @@ impl AudioBuffer {
         &self.interleaved_samples
     }
 
+    /// The samples, interleaved left/right, without a copy.
+    pub fn into_interleaved_samples(self) -> Vec<f32> {
+        self.interleaved_samples
+    }
+
     /// The samples of the range `first_sample..first_sample + sample_count` (per
     /// channel), interleaved. Clamped to the buffer.
     pub fn interleaved_range(&self, first_sample: usize, sample_count: usize) -> &[f32] {

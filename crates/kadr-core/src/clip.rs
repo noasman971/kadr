@@ -699,6 +699,37 @@ pub enum ClipContent {
     FrozenFrame(FrozenFrame),
 }
 
+impl ClipContent {
+    /// How long the content lasts on the timeline.
+    pub fn timeline_duration(&self) -> TimeSpan {
+        match self {
+            ClipContent::Media(segment) => segment.timeline_duration(),
+            ClipContent::Text(text) => text.duration,
+            ClipContent::Subtitle(cue) => cue.duration,
+            ClipContent::FrozenFrame(frozen_frame) => frozen_frame.duration,
+        }
+    }
+
+    /// The same content, from the same start, lasting `new_duration` on the
+    /// timeline. `None` when a segment played backwards would reach before the
+    /// beginning of its file.
+    pub fn with_timeline_duration(&self, new_duration: TimeSpan) -> Option<Self> {
+        if let ClipContent::Media(segment) = self {
+            return segment
+                .with_timeline_duration(new_duration)
+                .map(ClipContent::Media);
+        }
+        let mut content = self.clone();
+        match &mut content {
+            ClipContent::Media(_) => {}
+            ClipContent::Text(text) => text.duration = new_duration,
+            ClipContent::Subtitle(cue) => cue.duration = new_duration,
+            ClipContent::FrozenFrame(frozen_frame) => frozen_frame.duration = new_duration,
+        }
+        Some(content)
+    }
+}
+
 /// Part of the picture removed from each edge of a clip, as a fraction of the
 /// source picture (0 = nothing removed, 0.25 = a quarter).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -906,12 +937,7 @@ impl Clip {
 
     /// How long the clip lasts on the timeline.
     pub fn timeline_duration(&self) -> TimeSpan {
-        match &self.content {
-            ClipContent::Media(segment) => segment.timeline_duration(),
-            ClipContent::Text(text) => text.duration,
-            ClipContent::Subtitle(cue) => cue.duration,
-            ClipContent::FrozenFrame(frozen_frame) => frozen_frame.duration,
-        }
+        self.content.timeline_duration()
     }
 
     /// Where the clip ends on the timeline (excluded).
@@ -1299,16 +1325,10 @@ impl Clip {
                 requested_time: new_end,
             })?;
         let mut trimmed_clip = self.clone();
-        match &mut trimmed_clip.content {
-            ClipContent::Media(segment) => {
-                *segment = segment
-                    .with_timeline_duration(new_duration)
-                    .ok_or(EditError::ExtendsBeforeSourceStart { clip_id: self.id })?;
-            }
-            ClipContent::Text(text) => text.duration = new_duration,
-            ClipContent::Subtitle(cue) => cue.duration = new_duration,
-            ClipContent::FrozenFrame(frozen_frame) => frozen_frame.duration = new_duration,
-        }
+        trimmed_clip.content = self
+            .content
+            .with_timeline_duration(new_duration)
+            .ok_or(EditError::ExtendsBeforeSourceStart { clip_id: self.id })?;
         if let Some(added) = new_end.span_since(self.timeline_end()) {
             trimmed_clip.lent_to_transition = self
                 .lent_to_transition

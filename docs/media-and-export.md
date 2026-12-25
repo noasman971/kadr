@@ -178,21 +178,43 @@ handed out backwards, around the original file or a proxy, with FFmpeg or MediaC
 
 ```mermaid
 flowchart LR
-    project[Project] --> mixer[Mix every clip's sound]
-    project --> composer[For each frame: clips under the playhead]
-    composer --> sources[Video sources, one per clip]
-    sources --> compositor[Renderer, GPU or CPU: fit, move, scale, rotate, crop, opacity]
-    compositor --> sink[MP4 sink: YUV planes, H.264]
-    mixer --> sink2[AAC, written alongside each frame]
+    project[Project] --> mixer[Sound threads: make the clips' sounds ahead]
+    project --> composer[Preparing thread: for each frame, clips under the playhead]
+    composer --> sources[Video sources, handed from clip to clip]
+    sources --> blur[Blur threads: hide the tracked regions, several frames at once]
+    blur --> compositor[Calling thread: renderer, GPU or CPU: fit, move, scale, rotate, crop, opacity]
+    compositor --> sink[Encoding thread, MP4 sink: YUV planes, H.264]
+    mixer --> sink2[AAC, mixed and written alongside each frame]
     sink --> file[file.mp4.exporting → file.mp4]
     sink2 --> file
 ```
 
 - The number of frames covers the whole timeline (a partial last frame counts).
-- Sound is written alongside each frame so the two streams advance together.
+- The steps go on at the same time, each on its own thread, a few frames apart
+  (`export/video_pipeline.rs`, decision record
+  [0075](decisions/0075-exports-on-several-threads.md)). The encoder still gets the
+  same calls in the same order: the file does not depend on the threads.
+- A clip that ends hands its decoder over to the next clip of the same file
+  (`export/open_sources.rs`): an edit cut into many pieces does not open its file, nor
+  decode from a keyframe, at each cut. A computer keeps a few decoders open while a clip
+  still to come shows their file, one of them at most above 1080p; a phone keeps none.
+  A clip that starts at the beginning of its file, or plays backwards, gets a new one.
+- Sound is written alongside each frame so the two streams advance together. The
+  clips' sounds are made ahead by a few threads and added in the order of the tracks
+  (`export/audio_mixer.rs`), so the sums are the same to the bit whatever the threads
+  do. Each clip's sound is decoded in one go, from its start: an AAC file read in parts
+  does not give exactly the same samples. It goes to the mix a second at a time, and on
+  a computer the decoding of a clip longer than a minute waits once it is a minute ahead.
 - The file is written as `<name>.exporting` and renamed only on success: a cancelled
   or failed export never leaves a broken file nor replaces a good one.
-- Progress is reported after each frame; cancellation is checked before each frame.
+- Progress is reported after each frame, on the thread that asked for the export;
+  every thread checks the cancellation before each frame, and all of them have ended
+  before the unfinished file is deleted. A clip's sound stops being decoded at the next
+  second of it; only a step of its processing (a speed curve, a sound effect) goes to
+  its end.
+- A file that is not there stops the export before its first frame. One that cannot be
+  decoded is reported as the export starts too, or once its clip's sound is made if it is
+  damaged further than the clip's start.
 - The report's warnings list what was not rendered as asked:
   - a tracked blur without any region;
   - a tracked blur on a clip showing frames it never analysed (a transition set
@@ -365,5 +387,8 @@ moves them to the GPU and adds `criterion` benchmarks.
 - Phone videos with a rotation flag are not rotated yet.
 - Large downscales (4K into 1080p) use plain bilinear sampling (aliasing possible) until
   the GPU renderer.
-- The whole timeline's sound is mixed in memory before encoding (about 23 MB per
-  minute): fine for social-media edits, to be streamed for very long projects.
+- An export holds the sounds made and not written yet (23 MB per minute): up to five
+  minutes of them on a computer and one on a phone, and at least what each clip needs in
+  the next minute. A clip longer than a minute counts for a minute, on a computer. Its
+  whole sound is held when it is processed after its decoding (backwards, a speed curve,
+  a pitch following the speed, sound effects), and always on a phone.

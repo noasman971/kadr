@@ -49,8 +49,10 @@ use super::mp4_sink::{software_video_encoders, unsigned_time, wait_for_input_buf
 use super::muxer::Mp4Muxer;
 use super::picture_layout::PictureBufferLayout;
 use super::probe;
+use super::reading_report::send_line;
 use super::system_messages::receive_system_messages;
 use super::video_source::{FrameInOrder, MediaCodecVideoFrameSource};
+use super::writing_report::{Given, WritingClock};
 use crate::backend::{VideoProxyOutcome, VideoProxySettings};
 use crate::error::MediaError;
 use crate::export_formats::VideoCodec;
@@ -172,7 +174,7 @@ fn write_proxy(
         };
         if let Some(previous) = held_frame.take() {
             if frame.time_in_microseconds > previous.time_in_microseconds {
-                writer.encode(&previous)?;
+                writer.write(&previous)?;
             } else {
                 frame.time_in_microseconds = previous.time_in_microseconds;
             }
@@ -185,7 +187,7 @@ fn write_proxy(
             reason: "making a proxy: the video has no frame".to_string(),
         });
     };
-    writer.encode(&last_frame)?;
+    writer.write(&last_frame)?;
     writer.finish()?;
     Ok(VideoProxyOutcome::Finished)
 }
@@ -261,6 +263,7 @@ struct ProxyWriter {
     layout: PictureBufferLayout,
     output: ProxyOutput,
     last_time_in_microseconds: i64,
+    clock: WritingClock,
 }
 
 impl ProxyWriter {
@@ -293,7 +296,16 @@ impl ProxyWriter {
                 track_index: None,
             },
             last_time_in_microseconds: 0,
+            clock: WritingClock::start(),
         })
+    }
+
+    /// Writes one picture.
+    fn write(&mut self, frame: &TimedPicture) -> Result<(), MediaError> {
+        self.clock.is_given(Given::Picture);
+        let encoded = self.encode(frame);
+        self.clock.is_done_with(Given::Picture);
+        encoded
     }
 
     /// Gives one picture to the encoder, and writes what it has finished.
@@ -331,14 +343,24 @@ impl ProxyWriter {
         self.end_input_and_drain()
             .map_err(|reason| encoding_failure(&output_path, reason))?;
         let Self {
-            encoder, output, ..
+            encoder,
+            layout,
+            output,
+            clock,
+            ..
         } = self;
+        let encoder_name = encoder
+            .name()
+            .unwrap_or_else(|_| H264_MIME_TYPE.to_string());
         // The encoder closes first: the MP4 writer must be the last.
         drop(encoder);
         output
             .muxer
             .stop()
-            .map_err(|reason| encoding_failure(&output_path, reason))
+            .map_err(|reason| encoding_failure(&output_path, reason))?;
+        let size = (layout.coded_width, layout.coded_height);
+        send_line(&clock.report("proxy", &encoder_name, size).to_string());
+        Ok(())
     }
 
     fn end_input_and_drain(&mut self) -> Result<(), String> {

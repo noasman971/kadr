@@ -19,6 +19,10 @@
 //! correction of the frame shown, so boxes follow the steadied picture, and the
 //! source time is the one the frame is decoded at (its camera path sample's).
 //!
+//! What an interface lines up with something else is the clip's **own** place, not
+//! where a movement shows it at that moment: a floating title is centred when it
+//! floats around the middle. [`ClipSourcePlacement::resting_bounds`] says it.
+//!
 //! A freeze frame shows one moment of its video wherever its track draws it,
 //! handles included (decision record 0097).
 
@@ -35,6 +39,7 @@ use crate::export::frame_composer::held_inside_file;
 use crate::region_tracking::source_range_shown;
 use crate::stabilization::{applied_stabilization_of, stabilization_correction_at};
 
+use kadr_render::LayerPlacement;
 pub use kadr_render::SourceToCanvasMapping;
 
 /// How a clip's source picture lands on the canvas at one moment.
@@ -46,6 +51,11 @@ pub struct ClipSourcePlacement {
     pub source_time: Timestamp,
     /// Source pixels to canvas pixels.
     pub mapping: SourceToCanvasMapping,
+    /// The upright rectangle around the clip's own place on the canvas (left, top,
+    /// right and bottom edges, in canvas pixels): its position, scale, rotation and
+    /// crop at that moment, without the motion of a text animation or a transition,
+    /// nor a stabilisation's correction, which all move the picture around it.
+    pub resting_bounds: [f32; 4],
 }
 
 /// Where clip `clip_id`'s source picture is on the canvas at `timeline_time`.
@@ -79,8 +89,8 @@ pub fn clip_source_placement(
     let canvas_size = project.settings().canvas_size;
     // The layer the renderer draws for it, transition included: inside the
     // clip its own, in its handles the one under the touching clip.
-    let mut placement = if clip.contains_timeline_time(timeline_time) {
-        plan_clip_layer(clip, timeline_time, canvas_size).placement()
+    let layer = if clip.contains_timeline_time(timeline_time) {
+        plan_clip_layer(clip, timeline_time, canvas_size)
     } else {
         let (track, _) = project.require_clip(clip_id)?;
         let Some(layer) = plan_track_layers(track, timeline_time, canvas_size)
@@ -89,8 +99,9 @@ pub fn clip_source_placement(
         else {
             return Ok(None);
         };
-        layer.placement()
+        layer
     };
+    let mut placement = layer.placement();
     let source_time = match applied_stabilization_of(clip) {
         Some(stabilization) => {
             let frame_time = stabilization.frame_time_for(source_time);
@@ -101,13 +112,51 @@ pub fn clip_source_placement(
         }
         None => source_time,
     };
-    Ok(placement
-        .source_to_canvas_mapping(canvas_size, picture_size)
-        .map(|mapping| ClipSourcePlacement {
-            picture_size,
-            source_time,
-            mapping,
-        }))
+    Ok(source_placement_of(
+        &placement,
+        &layer.resting_placement(),
+        canvas_size,
+        picture_size,
+        source_time,
+    ))
+}
+
+/// The placement of a picture drawn with `placement`, whose own place is
+/// `resting_placement`; `None` when nothing of it shows.
+fn source_placement_of(
+    placement: &LayerPlacement,
+    resting_placement: &LayerPlacement,
+    canvas_size: PictureSize,
+    picture_size: PictureSize,
+    source_time: Timestamp,
+) -> Option<ClipSourcePlacement> {
+    let resting_mapping = resting_placement.source_to_canvas_mapping(canvas_size, picture_size)?;
+    Some(ClipSourcePlacement {
+        picture_size,
+        source_time,
+        mapping: placement.source_to_canvas_mapping(canvas_size, picture_size)?,
+        resting_bounds: visible_bounds_on_canvas(&resting_mapping),
+    })
+}
+
+/// The upright rectangle on the canvas around what `mapping` shows of its
+/// source: left, top, right and bottom edges.
+fn visible_bounds_on_canvas(mapping: &SourceToCanvasMapping) -> [f32; 4] {
+    let [left, top, right, bottom] = mapping.visible_source;
+    [(left, top), (right, top), (right, bottom), (left, bottom)]
+        .map(|(x, y)| mapping.canvas_point_of(x, y))
+        .into_iter()
+        .fold(
+            [
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+            ],
+            |[left, top, right, bottom], (x, y)| {
+                [left.min(x), top.min(y), right.max(x), bottom.max(y)]
+            },
+        )
 }
 
 /// Where title `clip_id`'s picture is on the canvas at `timeline_time`: the
@@ -137,14 +186,14 @@ pub fn title_placement(
     }
     let picture_size = crate::fonts::title_picture_size(&text_content.text, &text_content.style);
     let canvas_size = project.settings().canvas_size;
-    Ok(plan_clip_layer(clip, timeline_time, canvas_size)
-        .placement()
-        .source_to_canvas_mapping(canvas_size, picture_size)
-        .map(|mapping| ClipSourcePlacement {
-            picture_size,
-            source_time: Timestamp::ZERO,
-            mapping,
-        }))
+    let layer = plan_clip_layer(clip, timeline_time, canvas_size);
+    Ok(source_placement_of(
+        &layer.placement(),
+        &layer.resting_placement(),
+        canvas_size,
+        picture_size,
+        Timestamp::ZERO,
+    ))
 }
 
 /// Clip `clip_id` of `project` if it is a freeze frame: its track, and the
@@ -454,9 +503,9 @@ mod tests {
         (session, clip_id)
     }
 
-    /// The canvas position of the source picture's corners at 0.5 s, halfway
-    /// through a one-second entry transition in `style`.
-    fn corners_halfway_through_entry(style: TransitionStyle) -> [(f32, f32); 2] {
+    /// Where the source picture is at 0.5 s, halfway through a one-second entry
+    /// transition in `style`.
+    fn placement_halfway_through_entry(style: TransitionStyle) -> ClipSourcePlacement {
         let canvas_sized = PictureSize {
             width_in_pixels: 1920,
             height_in_pixels: 1080,
@@ -472,13 +521,17 @@ mod tests {
                 }),
             ))
             .unwrap();
-        let placement = clip_source_placement(
+        clip_source_placement(
             session.project(),
             clip_id,
             Timestamp::from_milliseconds(500),
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+    }
+
+    /// The canvas position of the source picture's corners.
+    fn corners_of(placement: &ClipSourcePlacement) -> [(f32, f32); 2] {
         [
             placement.mapping.canvas_point_of(0.0, 0.0),
             placement.mapping.canvas_point_of(1920.0, 1080.0),
@@ -523,9 +576,12 @@ mod tests {
         };
         // Halfway through, the picture coming from the right is half a canvas
         // to the right of its place.
-        let [top_left, bottom_right] = corners_halfway_through_entry(slide_left);
+        let placement = placement_halfway_through_entry(slide_left);
+        let [top_left, bottom_right] = corners_of(&placement);
         assert_close(top_left, (960.0, 0.0));
         assert_close(bottom_right, (2880.0, 1080.0));
+        // Its own place is still the whole canvas.
+        assert_eq!(placement.resting_bounds, [0.0, 0.0, 1920.0, 1080.0]);
     }
 
     #[test]
@@ -534,9 +590,11 @@ mod tests {
             direction: ZoomDirection::In,
         };
         // Halfway from half size to full size: three quarters, around the centre.
-        let [top_left, bottom_right] = corners_halfway_through_entry(zoom_in);
+        let placement = placement_halfway_through_entry(zoom_in);
+        let [top_left, bottom_right] = corners_of(&placement);
         assert_close(top_left, (240.0, 135.0));
         assert_close(bottom_right, (1680.0, 945.0));
+        assert_eq!(placement.resting_bounds, [0.0, 0.0, 1920.0, 1080.0]);
     }
 
     #[test]
@@ -594,6 +652,10 @@ mod tests {
                 2.0 * size.height_in_pixels as f32,
             ),
         );
+        // Not animated, it rests where it is drawn.
+        let [resting_left, resting_top, resting_right, resting_bottom] = placement.resting_bounds;
+        assert_close((resting_left, resting_top), (left, top));
+        assert_close((resting_right, resting_bottom), (right, bottom));
         // Outside the title, and for a video, there is no title picture.
         assert!(
             title_placement(project, title_id, Timestamp::from_whole_seconds(3))

@@ -310,7 +310,9 @@ pub struct TrackedBlur {
     /// Width of the soft transition at the edge of the hidden area.
     pub edge_softness_in_pixels: f32,
     /// Where the region is over time, sorted by source time (empty until tracked).
-    pub region_samples: Vec<RegionSample>,
+    /// Shared, never changed in place: a clip is copied at each change of it, and
+    /// half an hour of blur is 54,000 samples (decision record 0076).
+    pub region_samples: Arc<[RegionSample]>,
     /// Boxes placed by hand, in strictly increasing source time (decision
     /// record 0130): on its frame the blur is exactly there, and the tracked
     /// path around it is shifted towards it ([`TrackedBlur::region_shown_at`]).
@@ -332,7 +334,7 @@ impl TrackedBlur {
             shape: BlurShape::Ellipse,
             margin_in_percent: 20.0,
             edge_softness_in_pixels: 8.0,
-            region_samples: Vec::new(),
+            region_samples: Arc::from([]),
             hand_placed_boxes: Vec::new(),
             off_stretches: Vec::new(),
         }
@@ -704,7 +706,7 @@ impl TrackedBlur {
             shape: self.shape,
             margin_in_percent: self.margin_in_percent,
             edge_softness_in_pixels: self.edge_softness_in_pixels,
-            region_samples,
+            region_samples: region_samples.into(),
             hand_placed_boxes: Vec::new(),
             off_stretches: self.off_stretches.clone(),
         }
@@ -715,7 +717,7 @@ impl TrackedBlur {
     pub fn unsure_ranges(&self) -> Vec<UnsureRange> {
         let mut ranges = Vec::new();
         let mut current: Option<UnsureRange> = None;
-        for sample in &self.region_samples {
+        for sample in self.region_samples.iter() {
             if sample.confidence == TrackingConfidence::Confident {
                 ranges.extend(current.take());
                 continue;
@@ -1306,7 +1308,7 @@ mod tests {
 
     fn blur_with_samples(samples: Vec<RegionSample>) -> TrackedBlur {
         TrackedBlur {
-            region_samples: samples,
+            region_samples: samples.into(),
             ..TrackedBlur::with_default_style()
         }
     }

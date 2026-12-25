@@ -13,18 +13,18 @@
   import { untrack } from "svelte";
 
   import { applyMatrix, type Point } from "$desktop/blur/sourceMapping";
-
-  import Icon from "./Icon.svelte";
-  import { duplicateRequestOf } from "../editing/clipMenu";
-  import { boundsOf } from "../gestures/alignmentGuides";
-  import { swallowClickAfterLift } from "../gestures/ghostClick";
+  import { boundsOf } from "$desktop/preview/alignmentGuides";
   import {
     LARGEST_PINCHED_SCALE,
     SMALLEST_PINCHED_SCALE,
     isOnPicture,
     pictureValuesAt,
     valuesAfterKey,
-  } from "../gestures/pictureGestures";
+  } from "$desktop/preview/pictureGestures";
+
+  import Icon from "./Icon.svelte";
+  import { duplicateRequestOf } from "../editing/clipMenu";
+  import { swallowClickAfterLift } from "../gestures/ghostClick";
   import { cornerButtonPlaces, type BoxCorners, type CanvasOnScreen } from "../gestures/cornerButtons";
   import { PlaceGesture, TAP_DISTANCE_IN_CSS_PIXELS, type Placed, type PlaceStart } from "../gestures/placeGesture.svelte";
   import { translate } from "../i18n/translate";

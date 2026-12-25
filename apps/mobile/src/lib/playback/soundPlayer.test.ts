@@ -6,6 +6,8 @@ import {
   CLOCK_JUMP_MILLISECONDS,
   FEED_INTERVAL_MILLISECONDS,
   FROZEN_CLOCK_MILLISECONDS,
+  OUTPUT_AWAKE_MILLISECONDS,
+  OUTPUT_START_TIMEOUT_MILLISECONDS,
   START_DELAY_IN_SECONDS,
   SoundPlayer,
   clockOffsetOf,
@@ -37,6 +39,8 @@ class FakeOutput {
   timestamp: { contextTime: number; performanceTime: number } | null = null;
   readonly started: StartedPiece[] = [];
   stoppedCount = 0;
+  /** Its clock stopped while it says it runs, until it has rested (a headset gone). */
+  isStuck = false;
 
   constructor(
     readonly sampleRate: number,
@@ -48,9 +52,10 @@ class FakeOutput {
       return new Promise(() => undefined);
     }
     if (this.starts !== "notRunning") {
+      this.isStuck = this.isStuck && this.state === "running";
       this.state = "running";
     }
-    if (this.starts === "running") {
+    if (this.starts === "running" && !this.isStuck) {
       // Its clock starts moving as it renders its first block.
       this.currentTime += 0.02;
     }
@@ -108,6 +113,7 @@ function playerWith(
   const fetched: Array<[number, number]> = [];
   const failures: unknown[] = [];
   const pendingWaits: Array<() => void> = [];
+  const waitsAsked: number[] = [];
   const dependencies: SoundDependencies = {
     createOutput: (sampleRate) => {
       if (options.noOutput) {
@@ -136,7 +142,10 @@ function playerWith(
         feed = null;
       };
     },
-    wait: () => new Promise((resolve) => pendingWaits.push(resolve)),
+    wait: (milliseconds) => {
+      waitsAsked.push(milliseconds);
+      return new Promise((resolve) => pendingWaits.push(resolve));
+    },
     reportFailure: (error) => failures.push(error),
   };
   const player = new SoundPlayer(dependencies);
@@ -156,7 +165,23 @@ function playerWith(
       now = milliseconds;
     },
     timeOut: () => pendingWaits.splice(0).forEach((resolve) => resolve()),
+    waitsAsked,
   };
+}
+
+/** Starts `app`'s sound on an output whose clock waits before moving, and gives that output. */
+async function startedLate(app: ReturnType<typeof playerWith>): Promise<FakeOutput> {
+  const starting = app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+  await Promise.resolve();
+  await Promise.resolve();
+  const output = app.output();
+  if (!output) {
+    throw new Error("no output");
+  }
+  output.currentTime = 5.6;
+  app.timeOut();
+  expect(await starting).toBe(true);
+  return output;
 }
 
 describe("nextClockOffset", () => {
@@ -306,7 +331,7 @@ describe("SoundPlayer", () => {
     expect(app.failures).toHaveLength(1);
   });
 
-  it("stops every piece at once, and lets the output rest", async () => {
+  it("stops every piece at once, and lets the output rest after a moment", async () => {
     const app = playerWith();
     await app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
     await app.feed();
@@ -314,8 +339,167 @@ describe("SoundPlayer", () => {
     app.player.stop();
 
     expect(app.output()?.stoppedCount).toBe(2);
-    expect(app.output()?.state).toBe("suspended");
     expect(app.isFeeding()).toBe(false);
+    expect(app.player.heardAt(0)).toBeUndefined();
+    expect(app.output()?.state).toBe("running");
+    expect(app.waitsAsked.at(-1)).toBe(OUTPUT_AWAKE_MILLISECONDS);
+
+    app.timeOut();
+    await Promise.resolve();
+    expect(app.output()?.state).toBe("suspended");
+  });
+
+  it("plays again without waiting for an output still awake", async () => {
+    const app = playerWith({ outputStarts: "runningLater" });
+    const output = await startedLate(app);
+    app.player.stop();
+    // Two seconds of pause: the clock went on.
+    output.currentTime = 7.6;
+
+    // No wait is let go: it answers as soon as the sound is there.
+    expect(await app.player.start(TICKS_PER_SECOND, 10 * TICKS_PER_SECOND, RATE)).toBe(true);
+
+    expect(output.started[1]).toEqual({
+      when: expect.closeTo(7.6 + START_DELAY_IN_SECONDS, 9),
+      offset: 0,
+      frameCount: RATE,
+      firstValue: RATE,
+    });
+  });
+
+  it("does not let the output rest while it plays again", async () => {
+    const app = playerWith();
+    await app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    app.player.stop();
+    await app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+
+    // The wait of the first stop ends during the second playback.
+    app.timeOut();
+    await Promise.resolve();
+
+    expect(app.output()?.state).toBe("running");
+    expect(app.player.heardAt(0)).toBeDefined();
+  });
+
+  it("lets the output rest after the pause, however often it is stopped again", async () => {
+    const app = playerWith();
+    await app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    app.player.stop();
+    // The user looks around: every touch of the timeline pauses again.
+    app.player.stop();
+    app.player.stop();
+    expect(app.output()?.state).toBe("running");
+    expect(app.waitsAsked.filter((wait) => wait === OUTPUT_AWAKE_MILLISECONDS)).toHaveLength(1);
+
+    app.timeOut();
+    await Promise.resolve();
+
+    expect(app.output()?.state).toBe("suspended");
+  });
+
+  it("does not let the output rest while it plays again without a stop between", async () => {
+    const app = playerWith();
+    await app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    await app.player.start(TICKS_PER_SECOND, 10 * TICKS_PER_SECOND, RATE);
+
+    app.timeOut();
+    await Promise.resolve();
+
+    expect(app.output()?.state).toBe("running");
+    expect(app.player.heardAt(TICKS_PER_SECOND)).toBeDefined();
+  });
+
+  it("does not keep awake an output whose clock has stopped: the next playback has sound again", async () => {
+    const app = playerWith();
+    await app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    const output = app.output();
+    if (!output) {
+      throw new Error("no output");
+    }
+    output.isStuck = true;
+    app.setNow(1_000 + FROZEN_CLOCK_MILLISECONDS + 1);
+    expect(app.player.heardAt(0)).toBeUndefined();
+
+    app.player.stop();
+    expect(output.state).toBe("suspended");
+
+    expect(await app.player.start(0, 10 * TICKS_PER_SECOND, RATE)).toBe(true);
+    expect(output.started).toHaveLength(2);
+  });
+
+  it("wakes again an output whose clock did not move during the pause", async () => {
+    const app = playerWith();
+    await app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    const output = app.output();
+    if (!output) {
+      throw new Error("no output");
+    }
+    // It stopped just before the pause: nothing could tell yet.
+    output.isStuck = true;
+    app.player.stop();
+    expect(output.state).toBe("running");
+    app.setNow(4_000);
+
+    expect(await app.player.start(0, 10 * TICKS_PER_SECOND, RATE)).toBe(true);
+    expect(output.started).toHaveLength(2);
+  });
+
+  it("lets rest at once an output that did not start, so that the next playback wakes it", async () => {
+    const app = playerWith({ outputStarts: "runningLater" });
+    const starting = app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    app.setNow(1_000 + OUTPUT_START_TIMEOUT_MILLISECONDS + 1);
+
+    expect(await starting).toBe(false);
+
+    expect(app.output()?.state).toBe("suspended");
+  });
+
+  it("waits for the clock of an output the phone put to rest during the pause", async () => {
+    const app = playerWith({ outputStarts: "runningLater" });
+    const output = await startedLate(app);
+    app.player.stop();
+    // A phone call: Android suspends the page's audio, some time after the pause.
+    output.currentTime = 7.6;
+    output.state = "suspended";
+
+    const starting = app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    // Long enough for the sound to be there: only the clock is waited for.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(output.started).toHaveLength(1);
+    output.currentTime = 8;
+    app.timeOut();
+
+    expect(await starting).toBe(true);
+    expect(output.started[1]?.when).toBeCloseTo(8 + START_DELAY_IN_SECONDS);
+  });
+
+  it("rests at once when asked, and then waits again for the clock to move", async () => {
+    const app = playerWith({ outputStarts: "runningLater" });
+    const output = await startedLate(app);
+    app.player.stop();
+    output.currentTime = 6;
+
+    app.player.rest();
+    expect(output.state).toBe("suspended");
+
+    const starting = app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(output.started).toHaveLength(1);
+    output.currentTime = 6.4;
+    app.timeOut();
+    expect(await starting).toBe(true);
+    expect(output.started[1]?.when).toBeCloseTo(6.4 + START_DELAY_IN_SECONDS);
+  });
+
+  it("stops what plays when it is asked to rest", async () => {
+    const app = playerWith();
+    await app.player.start(0, 10 * TICKS_PER_SECOND, RATE);
+
+    app.player.rest();
+
+    expect(app.output()?.stoppedCount).toBe(1);
+    expect(app.output()?.state).toBe("suspended");
     expect(app.player.heardAt(0)).toBeUndefined();
   });
 

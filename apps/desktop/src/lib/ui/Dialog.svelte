@@ -29,7 +29,7 @@
 
 <dialog
   bind:this={dialog}
-  style:width="min({widthInPixels}px, calc(100vw - 48px))"
+  style:width="min({widthInPixels}px, calc(100vw / var(--interface-scale, 1) - 48px))"
   aria-labelledby="dialog-title"
   oncancel={(event) => {
     event.preventDefault();
@@ -49,7 +49,8 @@
 
 <style>
   dialog {
-    max-height: calc(100vh - 48px);
+    /* The interface size zooms the page (base.css), and the window's own height with it. */
+    max-height: calc(100vh / var(--interface-scale, 1) - 48px);
     padding: 0;
     border: 0;
     border-radius: var(--radius-xl);

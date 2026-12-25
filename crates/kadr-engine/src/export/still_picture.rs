@@ -105,7 +105,7 @@ pub fn export_still_picture(
             duration: TimeSpan::ZERO,
             encoder_name: request.format.encoder_name().to_string(),
             renderer_description: composer.renderer_description(),
-            warnings: describe_unrendered_parts(project, &mut composer),
+            warnings: describe_unrendered_parts(project, composer.preparer().color_tables()),
         })
     })
 }

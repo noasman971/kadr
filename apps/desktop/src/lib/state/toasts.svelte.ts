@@ -46,6 +46,11 @@ class Toasts {
   dismiss(id: number): void {
     this.visible = this.visible.filter((toast) => toast.id !== id);
   }
+
+  /** Takes away what is no longer true. */
+  dismissGroup(group: string): void {
+    this.visible = this.visible.filter((toast) => toast.group !== group);
+  }
 }
 
 export const toasts = new Toasts();

@@ -122,7 +122,7 @@ key only the user can read: `claude-link.key` in the app's local data folder
 | Units | Times in **seconds** (timeline time unless the name says otherwise, for example `source_start_in_seconds`). Sizes and positions in **pixels**, origin at the **top-left corner**, x to the right, y down. |
 | One call = one undo step | Each changing call is one transaction labelled `Claude: …` in the history; `undo` reverts a whole call. |
 | Clear errors | Failures are tool results with `isError: true` and a sentence saying what to do, listing the valid choices: *clip 999 does not exist; existing clips: 3, 5, 8*. Unknown or misspelt parameters are reported, not ignored. |
-| Allowed folders only | Paths must be absolute and inside a folder given with `--allowed-folder` (checked after resolving links and `..`) — see [decision 0011](decisions/0011-allowed-folders-as-server-arguments.md). Media and colour LUT paths stored in a project are checked too (a LUT file that has gone is accepted: the clip is drawn without its look). |
+| Allowed folders only | Paths must be absolute and inside a folder given with `--allowed-folder` (checked after resolving links and `..`) — see [decision 0011](decisions/0011-allowed-folders-as-server-arguments.md). Media and colour LUT paths stored in a project are checked too (a LUT file that has gone is accepted: the clip is drawn without its look; so is one of Kadr's own looks, `kadr-look-….cube`, which the apps keep in their own folder, decision record 0158). |
 | No silent overwrite | An existing file is only replaced with `"overwrite": true`. A project file changed by another program since Kadr read it is never overwritten, saved over or read from the old copy (pictures, export): the call is refused and Claude reopens it. |
 | No deletion | No tool deletes a file. Removing clips, tracks or media only changes the project. |
 | Pictures for Claude | JPEG, longest side at most **1024 pixels**, with the original size and the factor to convert measured positions back to original pixels. |
@@ -192,7 +192,7 @@ key only the user can read: `claude-link.key` in the app's local data folder
 | `edit_text` | Words, style, look (`template`, `preset`, `style`) and animations of a text clip; only what is given changes, in one undo step. |
 | `list_title_styles` | `templates`: Kadr's 33 moving titles, each with its category and a one-line description. `styles`: the named looks, Kadr's 23 with a one-line description, then those the user saved in the app, each with its whole style at the size it was made for (`moves` when it brings animations). `fonts`: the 34 families that are part of Kadr, by category. Decision records 0091 and 0155. |
 | `add_color_adjustment` | Exposure (stops), contrast, `highlights` and `shadows` (−1 to 1), saturation, `hue_in_degrees` (−180 to 180), temperature, `tint` (−1 green to 1 magenta); with `effect_id`, changes an existing one. Applied after sharpening and the chroma key, before the LUT and the vignette (decision record 0108). |
-| `add_color_lut` | The look of a `.cube` file (`lut_file_path`), at a `strength` from 0 to 1, applied after the colour adjustments. The file must be inside the allowed folders and named `.cube`; it is read before the project changes, so a wrong file is reported with its line number. One per clip: with `effect_id`, changes the file or the strength. Answers the LUT's title and size. |
+| `add_color_lut` | The look of a `.cube` file (`lut_file_path`), at a `strength` from 0 to 1, applied after the colour adjustments. The file must be inside the allowed folders and named `.cube`; it is read before the project changes, so a wrong file is reported with its line number. One per clip: with `effect_id`, changes the file or the strength. A clip may already hold one of Kadr's own looks, chosen in the app (`kadr-look-….cube`): its strength changes the same way, without naming its file. Answers the LUT's title and size. |
 | `remove_effect` | Removes one effect (colour adjustment, colour LUT, chroma key, sharpening, vignette, blur or stabilisation). |
 
 Text animations (phase 8j, model in
@@ -607,7 +607,7 @@ client over an in-memory pipe), as Claude Desktop would:
   before the project changes (outside the folders, relative, not `.cube`, a broken
   line, a strength above 1, another effect's id); a LUT path pointed outside the
   folders by another program refused by `get_frame` and `export`, and a missing one
-  drawn without its look;
+  drawn without its look; one of Kadr's own looks used wherever its file is;
 - `stdio_binary.rs`: the real `kadr-mcp` program as a child process — the test
   fails if anything but the protocol reaches stdout.
 

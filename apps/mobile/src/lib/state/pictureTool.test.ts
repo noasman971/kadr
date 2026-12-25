@@ -4,12 +4,15 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ClipOverlay, ClipView, EditRequest, EditResponse, ProjectView, StabilizationEvent } from "$desktop/api/types";
+import type { RgbaPicture } from "$desktop/api/binaryMessages";
+import type { ClipOverlay, ClipView, EditNotice, EditRequest, EditResponse, ProjectView, StabilizationEvent } from "$desktop/api/types";
 import { TICKS_PER_SECOND } from "$desktop/time/ticks";
 
 const backend = vi.hoisted(() => ({
   getClipOverlay: vi.fn<(clipId: number, timeTicks: number) => Promise<ClipOverlay | null>>(),
   pickLookFile: vi.fn<() => Promise<string | null>>(),
+  getLookTiles: vi.fn<(clipId: number, timeTicks: number, openingIdentity: number | null) => Promise<RgbaPicture[]>>(),
+  chooseReadyLook: vi.fn<(clipId: number, lookId: string, openingIdentity: number | null) => Promise<EditResponse>>(),
   chooseClipLutFile: vi.fn<(clipId: number, fileName: string, openingIdentity: number | null) => Promise<EditResponse>>(),
   pickClipColor: vi.fn<(clipId: number, timeTicks: number, sourceX: number, sourceY: number) => Promise<string>>(),
   startClipStabilization:
@@ -20,7 +23,7 @@ const backend = vi.hoisted(() => ({
 vi.mock("../api/editorBackend", () => backend);
 
 const { PictureTool, quarterTurnFrom } = await import("./pictureTool.svelte");
-const { translate } = await import("../i18n/translate");
+const { translate, translateDesktopText } = await import("../i18n/translate");
 
 const SECOND = TICKS_PER_SECOND;
 /** A second clip of the main track. */
@@ -42,6 +45,7 @@ function videoClip(changes: Partial<ClipView> = {}): ClipView {
     rotation: constant(80),
     opacity: constant(1),
     crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    trackedBlurs: [],
     isFlippedHorizontally: false,
     isFlippedVertically: true,
     colorAdjustment: null,
@@ -70,15 +74,29 @@ function standInEditor() {
     selectedClipId: 2 as number | null,
     notice: null as string | null,
     failure: null as string | null,
+    /** What was said with an Undo. */
+    saidWithUndo: [] as string[],
+    /** How many clips *On every clip* finds different. */
+    changedClipCount: 1,
     sent: [] as Array<{ request: EditRequest; openingIdentity: number | null }>,
     accepted: [] as ProjectView[],
     pause() {},
+    sayWithUndo(words: string) {
+      editor.saidWithUndo.push(words);
+    },
     seek(ticks: number) {
       editor.playheadTicks = ticks;
     },
     async edit(request: EditRequest, openingIdentity: number | null) {
       editor.sent.push({ request, openingIdentity });
       return [];
+    },
+    async editForNotices(request: EditRequest, openingIdentity: number | null): Promise<EditNotice[] | null> {
+      editor.sent.push({ request, openingIdentity });
+      const { changedClipCount } = editor;
+      return request.type === "copySettingsToClips"
+        ? [{ type: "settingsCopied", setting: request.setting, clipCount: 1, changedClipCount }]
+        : [];
     },
     async editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null) {
       const request = editor.view && requestFor(editor.view);
@@ -199,7 +217,120 @@ describe("the picture sheet", () => {
   });
 });
 
+describe("on every clip", () => {
+  it("gives the video's other clips what the shown part sets", async () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    tool.open("look");
+    await tool.copyToOtherClips();
+    tool.chooseTab("background");
+    await tool.copyToOtherClips();
+    expect(editor.sent).toEqual([
+      { request: { type: "copySettingsToClips", clipId: 2, setting: "look" }, openingIdentity: 7 },
+      { request: { type: "copySettingsToClips", clipId: 2, setting: "background" }, openingIdentity: 7 },
+    ]);
+    expect(editor.saidWithUndo).toEqual([
+      translateDesktopText("looks.copied.look.one"),
+      translateDesktopText("looks.copied.background.one"),
+    ]);
+
+    // Its frame is its own.
+    tool.chooseTab("frame");
+    expect(tool.copiedSetting).toBeNull();
+    await tool.copyToOtherClips();
+    expect(editor.sent).toHaveLength(2);
+  });
+
+  it("offers no Undo when the other clips were like this one already", async () => {
+    const editor = standInEditor();
+    editor.changedClipCount = 0;
+    const tool = new PictureTool(editor);
+    tool.open("look");
+    await tool.copyToOtherClips();
+    expect(editor.notice).toBe(translateDesktopText("looks.copied.look.already"));
+    expect(editor.saidWithUndo).toEqual([]);
+  });
+
+  it("is not offered for a lone clip, nor for one laid over the video", () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    tool.open("color");
+    expect(tool.copiedSetting).toBe("color");
+    const alone = projectView();
+    alone.tracks[0]!.clips.pop();
+    editor.view = alone;
+    expect(tool.copiedSetting).toBeNull();
+
+    editor.view = projectView();
+    const overlays = [videoClip({ id: 9, trackId: 4 }), videoClip({ id: 10, trackId: 4, startTicks: 6 * SECOND })];
+    // The main video is the lowest track, which the view lists last.
+    editor.view.tracks.unshift({ id: 4, kind: "video", clips: overlays } as unknown as ProjectView["tracks"][number]);
+    editor.selectedClipId = 9;
+    tool.close();
+    tool.open("look");
+    expect(tool.clip?.id).toBe(9);
+    expect(tool.copiedSetting).toBeNull();
+  });
+});
+
 describe("a colour look", () => {
+  it("of Kadr's own is chosen on a tile, and taken away by the first one", async () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    tool.open("look");
+    await tool.chooseLookTile("none");
+    expect(editor.sent).toEqual([]);
+
+    const colorLut = { filePath: "/data/Looks/kadr-look-night.cube", strength: 0.7 } as ClipView["colorLut"];
+    const view = projectView(7, videoClip({ colorLut }));
+    backend.chooseReadyLook.mockResolvedValueOnce({ view, outcome: { createdClipIds: [], notices: [] } });
+    await tool.chooseLookTile("night");
+    expect(backend.chooseReadyLook).toHaveBeenCalledWith(2, "night", 7);
+    // Already on it: nothing more is sent.
+    await tool.chooseLookTile("night");
+    expect(backend.chooseReadyLook).toHaveBeenCalledTimes(1);
+
+    await tool.chooseLookTile("none");
+    expect(editor.sent.map((sent) => sent.request)).toEqual([{ type: "removeClipLut", clipId: 2 }]);
+  });
+
+  it("tapped just after another one is the look kept", async () => {
+    const editor = standInEditor();
+    // As the session does: one change at a time, in the order asked.
+    let last: Promise<unknown> = Promise.resolve();
+    const inOrder = <Result>(change: () => Promise<Result>) => {
+      const result = last.then(change);
+      last = result;
+      return result;
+    };
+    const { sendChange, editInTurn } = editor;
+    editor.sendChange = (change) => inOrder(() => sendChange(change));
+    editor.editInTurn = (requestFor, openingIdentity) => inOrder(() => editInTurn(requestFor, openingIdentity));
+    const colorLut = { filePath: "/data/Looks/kadr-look-night.cube", strength: 0.7 } as ClipView["colorLut"];
+    const view = projectView(7, videoClip({ colorLut }));
+    backend.chooseReadyLook.mockResolvedValueOnce({ view, outcome: { createdClipIds: [], notices: [] } });
+    const tool = new PictureTool(editor);
+    tool.open("look");
+    // The clip still shows no look when *None* is tapped.
+    await Promise.all([tool.chooseLookTile("night"), tool.chooseLookTile("none")]);
+    expect(backend.chooseReadyLook).toHaveBeenCalledWith(2, "night", 7);
+    expect(editor.sent.map((sent) => sent.request)).toEqual([{ type: "removeClipLut", clipId: 2 }]);
+  });
+
+  it("is shown on the clip's own frame, for the project the sheet was opened on", async () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    const pictures = [{ width: 1, height: 1, pixels: new Uint8ClampedArray(4) }];
+    backend.getLookTiles.mockResolvedValue(pictures);
+    tool.open("look");
+    tool.followLookTiles();
+    await vi.waitFor(() => expect(tool.lookPictures).toBe(pictures));
+    expect(backend.getLookTiles).toHaveBeenCalledWith(2, SECOND, 7);
+
+    tool.forget();
+    expect(tool.lookPictures).toBeNull();
+  });
+
   it("comes from the file picker, and a closed picker changes nothing", async () => {
     const editor = standInEditor();
     const tool = new PictureTool(editor);

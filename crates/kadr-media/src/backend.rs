@@ -7,6 +7,7 @@
 //! The backends' names are not links: each exists only with its feature, and
 //! `cargo doc` must pass with either.
 
+use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -81,6 +82,25 @@ pub trait MediaBackend: Send + Sync {
         self.open_video_source_as_described(file_path, described_size)
     }
 
+    /// Like [`Self::open_video_source_as_described`], for an analysis that reads a
+    /// whole video while the user goes on editing: its pictures are the same, but
+    /// they are decoded on `most_threads` threads at most, so that the preview keeps
+    /// its share of the processor (decision record 0079). By default, they are
+    /// decoded as for anything else: a phone has a chip for that.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be opened or has no pictures.
+    fn open_video_source_for_analysis(
+        &self,
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+        most_threads: NonZeroUsize,
+    ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        let _ = most_threads;
+        self.open_video_source_as_described(file_path, described_size)
+    }
+
     /// Opens the pictures of a proxy made by [`Self::make_video_proxy`], decoding
     /// so that each jump answers quickly (the preview jumps a lot while
     /// scrubbing). By default, the same as [`Self::open_video_source`].
@@ -109,8 +129,6 @@ pub trait MediaBackend: Send + Sync {
     /// receives the interleaved stereo samples in order, a few thousand at a
     /// time, `request.output_samples_per_channel` pairs in all.
     ///
-    /// By default, the whole segment at once.
-    ///
     /// # Errors
     ///
     /// Fails when the file cannot be opened or has no sound; part of the sound
@@ -120,7 +138,30 @@ pub trait MediaBackend: Send + Sync {
         request: &AudioSegmentRequest,
         on_samples: &mut dyn FnMut(&[f32]),
     ) -> Result<(), MediaError> {
-        on_samples(self.decode_audio_segment(request)?.interleaved_samples());
+        self.stream_audio_segment_while(request, &mut |samples| {
+            on_samples(samples);
+            ControlFlow::Continue(())
+        })
+    }
+
+    /// Like [`Self::stream_audio_segment`], until `on_samples` returns
+    /// [`ControlFlow::Break`]: the rest is then not decoded, and nothing more is
+    /// handed over. An hour of sound takes many seconds to decode, which whoever
+    /// stops an export does not wait for. `on_samples` may receive no samples at
+    /// all: nothing new is ready, but it can stop the work.
+    ///
+    /// By default, the whole segment at once.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::stream_audio_segment`]. Stopping is not an error.
+    fn stream_audio_segment_while(
+        &self,
+        request: &AudioSegmentRequest,
+        on_samples: &mut dyn FnMut(&[f32]) -> ControlFlow<()>,
+    ) -> Result<(), MediaError> {
+        // Whether it stops or not, nothing is left to hand over.
+        let _ = on_samples(self.decode_audio_segment(request)?.interleaved_samples());
         Ok(())
     }
 
@@ -215,9 +256,10 @@ pub trait MediaBackend: Send + Sync {
 
     /// Gives `write_line` one line of text per video opened from now on, for the
     /// app's log: what the file and the decoder announce (codec, depth, colours),
-    /// how its pictures are read, and why not when they cannot be. No line names a
-    /// file. It covers the whole program, whichever backend opens the video; only
-    /// the first call counts.
+    /// how its pictures are read, and why not when they cannot be. One line too per
+    /// video written, with the time each step took. No line names a file. It covers
+    /// the whole program, whichever backend opens the video; only the first call
+    /// counts.
     ///
     /// Only the Android backend has such reports: phones' decoders differ, and what
     /// they announce is seen nowhere else. By default, nothing is ever written.

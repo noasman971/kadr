@@ -17,15 +17,16 @@
 //!
 //! The app can log how each video is read ([`MediaBackend::report_opened_videos_to`](crate::MediaBackend::report_opened_videos_to)):
 //! what the file and the decoder announce, and what Kadr takes the colours for
-//! (`reading_report`).
+//! (`reading_report`). One more line for each export and proxy says how long it took,
+//! step by step (`writing_report`).
 //!
 //! The modules that do arithmetic only (`aac_timing`, `codec_waiting`,
 //! `color_tags`, `frame_rate`, `media_time`, `pcm`, `picture_layout`,
 //! `reading_report`, `rotation`, `software_decoding`, `still_image`,
-//! `stream_details`, `ten_bit_decoding`) are compiled on the development machine
-//! too, so their tests run without a phone. The others call Android and only exist when
-//! building for it. Only `extractor` and `muxer` contain `unsafe` code (decision
-//! record 0042).
+//! `stream_details`, `ten_bit_decoding`, `writing_report`) are compiled on the
+//! development machine too, so their tests run without a phone. The others call
+//! Android and only exist when building for it. Only `extractor` and `muxer` contain
+//! `unsafe` code (decision record 0042).
 //!
 //! See `docs/android.md`.
 
@@ -59,6 +60,8 @@ mod still_image;
 mod stream_details;
 #[cfg(any(target_os = "android", test))]
 mod ten_bit_decoding;
+#[cfg(any(target_os = "android", test))]
+mod writing_report;
 
 #[cfg(target_os = "android")]
 mod audio_segment;
@@ -202,12 +205,12 @@ mod android_backend {
             audio_segment::decode_audio_segment(request)
         }
 
-        fn stream_audio_segment(
+        fn stream_audio_segment_while(
             &self,
             request: &AudioSegmentRequest,
-            on_samples: &mut dyn FnMut(&[f32]),
+            on_samples: &mut dyn FnMut(&[f32]) -> ControlFlow<()>,
         ) -> Result<(), MediaError> {
-            audio_segment::stream_audio_segment(request, on_samples)
+            audio_segment::stream_audio_segment_while(request, on_samples)
         }
 
         fn create_export_sink(

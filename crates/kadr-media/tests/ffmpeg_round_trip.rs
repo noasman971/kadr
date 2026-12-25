@@ -4,6 +4,7 @@
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use kadr_core::clip::PlaybackSpeed;
@@ -123,6 +124,43 @@ fn every_frame_is_read_back_exactly_in_order_and_out_of_order() {
 }
 
 #[test]
+fn an_analysis_reads_the_same_pictures_on_any_number_of_threads() {
+    let directory = tempfile::tempdir().unwrap();
+    let video_path = write_four_second_video(directory.path());
+    let backend = FfmpegBackend::new().unwrap();
+    // In order, then a jump back and one ahead, as a tracking reads its chunks.
+    let frame_indices: Vec<u64> = (60..90).chain(30..60).chain(100..120).collect();
+    let mut usual_source = backend
+        .open_video_source_as_described(&video_path, None)
+        .unwrap();
+    let expected: Vec<_> = frame_indices
+        .iter()
+        .map(|&index| {
+            let time = FrameRate::FPS_30.timestamp_of_frame(index);
+            usual_source.frame_at(time).unwrap()
+        })
+        .collect();
+    for thread_count in [1, 2, 5] {
+        let mut source = backend
+            .open_video_source_for_analysis(
+                &video_path,
+                None,
+                NonZeroUsize::new(thread_count).unwrap(),
+            )
+            .unwrap();
+        for (&index, expected_frame) in frame_indices.iter().zip(&expected) {
+            let time = FrameRate::FPS_30.timestamp_of_frame(index);
+            let frame = source.frame_at(time).unwrap();
+            assert_eq!(u64::from(read_frame_index_barcode(&frame)), index);
+            assert!(
+                frame == *expected_frame,
+                "frame {index} on {thread_count} threads"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_sound_range_is_decoded_at_its_exact_length_with_beeps_in_place() {
     let directory = tempfile::tempdir().unwrap();
     let video_path = write_four_second_video(directory.path());
@@ -183,6 +221,44 @@ fn a_sound_handed_over_as_it_is_decoded_is_the_whole_one_in_short_pieces() {
         assert!(samples == whole.interleaved_samples());
         // About a compressed frame, or a piece of silence: 0.5 s of stereo at most.
         assert!(longest_piece <= 8_192, "{longest_piece}");
+    }
+}
+
+#[test]
+fn a_sound_nobody_wants_any_more_is_not_decoded_to_its_end() {
+    use std::ops::ControlFlow;
+
+    let directory = tempfile::tempdir().unwrap();
+    let video_path = write_four_second_video(directory.path());
+    let backend = FfmpegBackend::new().unwrap();
+    for speed in [
+        PlaybackSpeed::NORMAL,
+        PlaybackSpeed::from_fraction(2, 1).unwrap(),
+    ] {
+        // The end is padded with silence, which nobody wants either.
+        let request = AudioSegmentRequest {
+            file_path: video_path.clone(),
+            source_start: Timestamp::ZERO,
+            source_end: Timestamp::from_whole_seconds(4),
+            speed,
+            output_sample_rate_in_hertz: SAMPLE_RATE,
+            output_samples_per_channel: 240_000,
+        };
+        let mut call_count = 0;
+        let mut sample_count = 0;
+        backend
+            .stream_audio_segment_while(&request, &mut |piece| {
+                call_count += 1;
+                sample_count += piece.len() / 2;
+                if call_count == 3 {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap();
+        assert_eq!(call_count, 3);
+        assert!(sample_count < SAMPLE_RATE as usize, "{sample_count}");
     }
 }
 

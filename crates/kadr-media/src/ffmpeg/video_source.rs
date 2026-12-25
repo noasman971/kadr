@@ -20,6 +20,7 @@
 //! is put back on the nominal frame grid when it is that close to it
 //! (`frame_time_on_grid`), so that asking for a frame's exact time gives it.
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -79,11 +80,14 @@ fn moment_stepped_back_from(
 }
 
 /// What a file's pictures are read for. The frame given for a time is the same for all
-/// three; how it is reached, and its size, are not (decision record 0078).
+/// of them; how it is reached, and its size, are not (decision record 0078).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadingPurpose {
-    /// Exports, analyses and the pictures shown to Claude: mostly in order.
+    /// Exports and the pictures shown to Claude: mostly in order.
     WholePictures,
+    /// An analysis in the background: read as for an export, on `most_threads` threads at
+    /// most, which leaves room for the preview (decision record 0079).
+    Analysis { most_threads: NonZeroUsize },
     /// The preview and the thumbnails, from the original: many jumps, and pictures whose
     /// longer side needs no more than `sufficient_longer_side` pixels.
     Preview { sufficient_longer_side: u32 },
@@ -95,6 +99,7 @@ impl ReadingPurpose {
     fn decoder_threading(self) -> DecoderThreading {
         match self {
             Self::WholePictures | Self::Preview { .. } => DecoderThreading::Frames,
+            Self::Analysis { most_threads } => DecoderThreading::FramesOnAtMost(most_threads),
             Self::Proxy => DecoderThreading::Slices,
         }
     }
@@ -103,7 +108,7 @@ impl ReadingPurpose {
     /// [`expect_no_step_back`](VideoFrameSource::expect_no_step_back) says otherwise.
     fn may_step_back(self) -> bool {
         match self {
-            Self::WholePictures => false,
+            Self::WholePictures | Self::Analysis { .. } => false,
             Self::Preview { .. } | Self::Proxy => true,
         }
     }
@@ -113,7 +118,9 @@ impl ReadingPurpose {
             Self::Preview {
                 sufficient_longer_side,
             } => PictureConverter::for_pictures_shown_at(sufficient_longer_side),
-            Self::WholePictures | Self::Proxy => PictureConverter::default(),
+            Self::WholePictures | Self::Analysis { .. } | Self::Proxy => {
+                PictureConverter::default()
+            }
         }
     }
 }
@@ -331,8 +338,10 @@ impl FfmpegVideoFrameSource {
     /// The distance ahead beyond which jumping is quicker than decoding forward.
     fn maximum_forward_decoding_distance(&self) -> TimeSpan {
         match self.purpose {
-            // An export reads in order: it only jumps where it always has.
-            ReadingPurpose::WholePictures => MAXIMUM_FORWARD_DECODING_DISTANCE,
+            // An export or an analysis reads in order: it only jumps where it always has.
+            ReadingPurpose::WholePictures | ReadingPurpose::Analysis { .. } => {
+                MAXIMUM_FORWARD_DECODING_DISTANCE
+            }
             ReadingPurpose::Proxy => MAXIMUM_FORWARD_DECODING_DISTANCE_IN_A_PROXY,
             // Past the longest distance seen between keyframes, there is one on the way.
             ReadingPurpose::Preview { .. } => self.keyframe_spacing.longest_seen.map_or(

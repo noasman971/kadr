@@ -17,6 +17,7 @@ import type {
   TransitionKind,
   TransitionView,
 } from "../api/types";
+import { findClip } from "../timeline/clipIndex";
 
 /** A group of styles in the lists of both apps; its name is `transitions.category.<category>`. */
 export type TransitionCategory = "basic" | "movement" | "blur" | "light" | "shapes" | "effects";
@@ -91,16 +92,6 @@ export function categoryOf(kind: TransitionKind): TransitionCategory {
 /** The directions a kind takes, the default first; none for a fade. */
 export function directionsFor(kind: TransitionKind): TransitionDirection[] {
   return [...(STYLES[categoryOf(kind)][kind] ?? NO_DIRECTION)];
-}
-
-function findClip(view: ProjectView, clipId: number): ClipView | undefined {
-  for (const track of view.tracks) {
-    const found = track.clips.find((clip) => clip.id === clipId);
-    if (found) {
-      return found;
-    }
-  }
-  return undefined;
 }
 
 /** The clip on the other side of the cut at `edge`, if that edge is a cut. */

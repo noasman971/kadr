@@ -7,6 +7,7 @@ const backend = vi.hoisted(() => ({
   applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
   chooseClipLutFile:
     vi.fn<(clipId: number, filePath: string, openingIdentity: number | null) => Promise<EditResponse>>(),
+  chooseReadyLook: vi.fn<(clipId: number, lookId: string, openingIdentity: number | null) => Promise<EditResponse>>(),
   importSubtitleFile: vi.fn<(filePath: string) => Promise<EditResponse>>(),
   addTranscribedSubtitles: vi.fn<(subtitles: TranscribedSubtitles) => Promise<EditResponse>>(),
   undo: vi.fn<(openingIdentity: number | null, revision: number | null) => Promise<ProjectView>>(),
@@ -436,6 +437,13 @@ describe("the Undo of a notice announcing the user's own step", () => {
       },
     },
     {
+      notice: { type: "settingsCopied", setting: "look", clipCount: 3, changedClipCount: 1 },
+      send: (response) => {
+        backend.applyEdit.mockResolvedValueOnce(response);
+        return editor.edit({ type: "copySettingsToClips", clipId: 7, setting: "look" });
+      },
+    },
+    {
       notice: { type: "mediaReplaced", removedEffectCount: 1, wasShortened: true },
       send: (response) => {
         backend.applyEdit.mockResolvedValueOnce(response);
@@ -469,5 +477,51 @@ describe("the Undo of a notice announcing the user's own step", () => {
     await send({ view: withClip7(viewAt(2, "someStep")), outcome: { createdClipIds: [], notices: [notice] } });
 
     await expectToUndoOnlyTheStepAtRevision2(lastNoticeUndo());
+  });
+
+  it("is not offered when the other clips were like this one already: the last step is another", async () => {
+    const notice: EditNotice = { type: "settingsCopied", setting: "look", clipCount: 3, changedClipCount: 0 };
+    backend.applyEdit.mockResolvedValueOnce({
+      view: withClip7(viewAt(2, "changeColor")),
+      outcome: { createdClipIds: [], notices: [notice] },
+    });
+
+    await editor.edit({ type: "copySettingsToClips", clipId: 7, setting: "look" });
+
+    expect(toasts.show).toHaveBeenCalledOnce();
+    expect(lastNoticeUndo()).toBeUndefined();
+  });
+});
+
+describe("a look's tile", () => {
+  /** A project whose clip 7 has the look of `file`, or none. */
+  function withLook(revision: number, file: string | null): ProjectView {
+    const colorLut = file && { filePath: `C:/looks/${file}.cube` };
+    return { ...viewAt(revision), tracks: [{ id: 1, clips: [{ id: 7, colorLut }] }] } as unknown as ProjectView;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    editor.showProject(withLook(1, null));
+  });
+
+  it("clicked just after another one is the look kept", async () => {
+    backend.chooseReadyLook.mockResolvedValueOnce(answer(withLook(2, "kadr-look-night")));
+    backend.applyEdit.mockResolvedValueOnce(answer(withLook(3, null)));
+
+    // The clip still shows no look when *None* is clicked.
+    await Promise.all([editor.chooseLookTile(7, "night", OPENING), editor.chooseLookTile(7, "none", OPENING)]);
+
+    expect(backend.chooseReadyLook).toHaveBeenCalledWith(7, "night", OPENING);
+    expect(backend.applyEdit).toHaveBeenCalledWith({ type: "removeClipLut", clipId: 7 }, OPENING);
+  });
+
+  it("clicked twice, or once its project was left, sends nothing more", async () => {
+    backend.chooseReadyLook.mockResolvedValueOnce(answer(withLook(2, "kadr-look-night")));
+    await Promise.all([editor.chooseLookTile(7, "night", OPENING), editor.chooseLookTile(7, "night", OPENING)]);
+    await editor.chooseLookTile(7, "deep", OPENING + 1);
+
+    expect(backend.chooseReadyLook).toHaveBeenCalledOnce();
+    expect(toasts.show).not.toHaveBeenCalled();
   });
 });

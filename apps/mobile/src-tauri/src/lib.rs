@@ -22,6 +22,8 @@
 //! - [`sound_tool_commands`]: the Sound sheet's silences and beats, and
 //!   [`subtitle_file_commands`]: subtitles from an `.srt` file (decision
 //!   record 0143);
+//! - [`sound_search_commands`]: music and sound effects looked for on the
+//!   internet, listened to and added at the playhead (decision record 0156);
 //! - [`loudness_commands`]: the Sound sheet's *Even out the loudness*
 //!   (decision record 0142);
 //! - [`title_commands`]: the title tool's box on the preview (decision record
@@ -79,6 +81,7 @@ pub mod project_file_commands;
 pub mod proxy_maker;
 pub mod proxy_queue;
 pub mod report_log;
+pub mod sound_search_commands;
 pub mod sound_tool_commands;
 pub mod speech_commands;
 pub mod subtitle_file_commands;
@@ -91,8 +94,9 @@ pub mod trial_folder;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use kadr_app_backend::sound_search::SoundSearch;
 use kadr_engine::{MediaBackend, RendererPreference, create_platform_media_backend};
-use tauri::{App, Manager};
+use tauri::{App, Manager, RunEvent};
 
 use crate::app_folders::AppFolders;
 use crate::app_state::MobileState;
@@ -102,6 +106,9 @@ use crate::trial_folder::TrialFolder;
 pub const APP_FOLDER_VARIABLE: &str = "KADR_MOBILE_APP_FOLDER";
 /// Names another trial folder on the computer (not used on Android).
 pub const TRIAL_FOLDER_VARIABLE: &str = "KADR_MOBILE_TRIAL_FOLDER";
+/// Name of the folder, in the app's cache folder, of what the sound sites answer
+/// and of the sounds being downloaded: the system may empty it.
+const SOUND_SEARCH_FOLDER_NAME: &str = "sound-search";
 /// The trial folder's name in the app's local data folder on the computer.
 const DESKTOP_TRIAL_FOLDER_NAME: &str = "trial";
 
@@ -132,12 +139,15 @@ fn start() -> Result<(), tauri::Error> {
             // One line in the log per opened video: how its colours are read.
             // Before the proxy maker starts, which opens videos too.
             backend.report_opened_videos_to(report_log::log_text);
+            let sound_search =
+                SoundSearch::new(&app.path().app_cache_dir()?.join(SOUND_SEARCH_FOLDER_NAME));
             let storage_app = app.handle().clone();
             app.manage(MobileState::start(
                 folders,
                 trial,
                 backend,
                 RendererPreference::GpuIfAvailable,
+                sound_search,
                 move |folder| media_picker::free_space_in(&storage_app, folder),
             )?);
             Ok(())
@@ -180,6 +190,8 @@ fn start() -> Result<(), tauri::Error> {
             picture_commands::start_clip_stabilization,
             picture_commands::cancel_clip_stabilization,
             picture_commands::choose_clip_lut_file,
+            picture_commands::get_look_tiles,
+            picture_commands::choose_ready_look,
             picture_commands::pick_look_file,
             picture_commands::replace_clip_video,
             picture_commands::pick_clip_color,
@@ -189,6 +201,11 @@ fn start() -> Result<(), tauri::Error> {
             sound_tool_commands::stop_silence_search,
             sound_tool_commands::detect_clip_beats,
             sound_tool_commands::stop_beat_detection,
+            sound_search_commands::search_sounds,
+            sound_search_commands::listen_to_sound,
+            sound_search_commands::add_found_sound,
+            sound_search_commands::stop_sound_work,
+            sound_search_commands::project_sound_credits,
             subtitle_file_commands::import_subtitle_file,
             project_file_commands::rename_project,
             project_file_commands::delete_project,
@@ -210,7 +227,31 @@ fn start() -> Result<(), tauri::Error> {
             commands::save_measurement_report,
             commands::save_measurement_failure,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?
+        .run(|app, event| {
+            if may_be_stopped_after(&event) {
+                app.state::<MobileState>().finish_saving_open_project();
+            }
+        });
+    Ok(())
+}
+
+/// Whether the system may end the app any time after `event`: the last changes
+/// must be on the disk as soon as possible (decision record 0076). A phone's app
+/// that goes to the background is often ended there without another word.
+/// Android does not wait for this answer (its `onPause` has returned already):
+/// what it adds to a save started with the last change is another try, should it
+/// have failed.
+fn may_be_stopped_after(event: &RunEvent) -> bool {
+    match event {
+        RunEvent::Exit => true,
+        #[cfg(mobile)]
+        RunEvent::WindowEvent {
+            event: tauri::WindowEvent::Suspended,
+            ..
+        } => true,
+        _ => false,
+    }
 }
 
 /// Where the app's folder is (see [`app_folders`]): the app's own folder on

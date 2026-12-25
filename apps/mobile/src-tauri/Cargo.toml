@@ -36,8 +36,9 @@ tauri-build.workspace = true
 
 [dependencies]
 # The desktop's editing layer (decision 0047), without Claude's tools, which a
-# phone cannot reach, but with the automatic subtitles (decision 0125).
-kadr-app-backend = { workspace = true, features = ["speech"] }
+# phone cannot reach, but with the automatic subtitles (decision 0125) and the
+# search for music and sounds (decision 0156).
+kadr-app-backend = { workspace = true, features = ["speech", "sound-search"] }
 kadr-core.workspace = true
 kadr-media.workspace = true
 # The proxies work on a few threads of their own (`proxy_maker.rs`).

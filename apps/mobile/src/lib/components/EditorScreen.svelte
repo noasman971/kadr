@@ -17,6 +17,7 @@
   *Format*, with nothing selected, opens the project's shape, background
   colour and frame rate; the export sheet chooses the video's resolution,
   frame rate and quality, a GIF or a picture (phase 9p, decision record 0152).
+  *Music* opens the search for music and sounds (decision record 0156).
   A clip's colour, look, frame, background, chroma key, blend mode and
   stabilisation share a sheet; the selected clip is moved and pinched on the
   preview, and a long press on it in the timeline opens its menu (phase 9n,
@@ -42,6 +43,7 @@
   import CueWordsSheet from "./CueWordsSheet.svelte";
   import EditorNotice from "./EditorNotice.svelte";
   import ExportSheet from "./ExportSheet.svelte";
+  import FindSoundSheet from "./FindSoundSheet.svelte";
   import FormatSheet from "./FormatSheet.svelte";
   import Icon from "./Icon.svelte";
   import KeyframeBar from "./KeyframeBar.svelte";
@@ -61,12 +63,12 @@
   import TransitionSheet from "./TransitionSheet.svelte";
   import { clockOf } from "../editing/clock";
   import { frameRateOf } from "../editing/mainTrack";
-  import { translate } from "../i18n/translate";
+  import { translate, translateDesktopText } from "../i18n/translate";
   import { pictureTransform } from "../preview/previewZoom";
   import { addBackStep } from "../state/backSteps";
   import { editorSession } from "../state/editorSession.svelte";
   import { keyboardSpace } from "../state/keyboardSpace.svelte";
-  import { onceRead } from "../state/noticeMoment";
+  import { NOTICE_MILLISECONDS, NOTICE_WITH_UNDO_MILLISECONDS, onceRead } from "../state/noticeMoment";
   import { SMALLEST_PREVIEW_HEIGHT, previewCover, sheetSpace } from "../state/sheetSpace.svelte";
 
   let topBar: HTMLElement | undefined = $state();
@@ -133,11 +135,13 @@
   $effect(() => (isFullScreen ? addBackStep(() => (isFullScreen = false), "fullScreen") : undefined));
 
   // Leaving the app (home button, another app, the screen turned off) pauses
-  // playback: its sound would otherwise go on in the background.
+  // playback and a sound being listened to: they would otherwise go on in the
+  // background.
   onMount(() => {
     const pauseWhenHidden = () => {
       if (document.hidden) {
-        editorSession.pause();
+        editorSession.pauseAndRest();
+        editorSession.soundFinder.stopListening();
       }
     };
     document.addEventListener("visibilitychange", pauseWhenHidden);
@@ -151,7 +155,8 @@
     if (untrack(() => editorSession.notice === null || editorSession.isNoticeKept)) {
       return;
     }
-    return onceRead(() => (editorSession.notice = null), document);
+    const moment = untrack(() => editorSession.canUndoNoticedStep) ? NOTICE_WITH_UNDO_MILLISECONDS : NOTICE_MILLISECONDS;
+    return onceRead(() => (editorSession.notice = null), document, moment);
   });
 
   const preparedVideos = editorSession.preparedVideos;
@@ -195,6 +200,9 @@
     </header>
     {#if loadingLabel}
       <LoadingLine label={loadingLabel} fraction={loadingFraction} />
+    {:else if editorSession.soundFinder.isDownloading}
+      <!-- Its sheet may be closed: the sound still comes. -->
+      <LoadingLine label={translateDesktopText("sounds.downloading")} fraction={editorSession.soundFinder.downloadFraction} />
     {/if}
   {/if}
 
@@ -218,6 +226,7 @@
       isNoticeKept={editorSession.isNoticeKept}
       onDismiss={() => (editorSession.failure = null)}
       onDismissNotice={() => (editorSession.notice = null)}
+      onUndo={editorSession.canUndoNoticedStep ? () => void editorSession.undoNoticedStep() : null}
     />
   </PreviewSurface>
 
@@ -321,6 +330,10 @@
 
   {#if editorSession.transition.target}
     <TransitionSheet />
+  {/if}
+
+  {#if editorSession.soundFinder.isOpen}
+    <FindSoundSheet />
   {/if}
 
   {#if editorSession.format.isOpen}

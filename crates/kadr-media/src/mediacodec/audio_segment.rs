@@ -11,7 +11,7 @@
 //!
 //! The margin gives the resampler and the time stretch real sound on both sides
 //! of the range, so its first and last milliseconds are not faded. At normal
-//! speed, [`stream_audio_segment`] does the same steps on each decoded buffer as
+//! speed, [`stream_audio_segment_while`] does the same steps on each decoded buffer as
 //! it comes, for sounds too long to be held whole. A new
 //! decoder drops the track's `encoder-delay` samples wherever it starts, so
 //! reading starts that much earlier again (`decoding_start_in_microseconds`).
@@ -35,6 +35,7 @@
 //! without decoding them ([`pass_mp3_frames_before`]). Every read is then timed
 //! by the same count, from the start of the file.
 
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use kadr_core::clip::PlaybackSpeed;
@@ -73,21 +74,31 @@ const LONGEST_MP3_FRAME_IN_MICROSECONDS: i64 = 72_000;
 pub(crate) fn decode_audio_segment(
     request: &AudioSegmentRequest,
 ) -> Result<AudioBuffer, MediaError> {
-    let decoded = decode_requested_range(request, &mut |_| {})?;
+    let decoded = decode_requested_range(request, &mut |_| ControlFlow::Continue(()))?;
     Ok(fit_to_request(decoded, request))
 }
 
 /// Decodes the requested range of a file's sound and hands it to `on_samples`
-/// as the decoder gives it: about one compressed frame of sound at a time.
+/// as the decoder gives it, about one compressed frame of sound at a time, until
+/// it stops.
 ///
 /// At another speed than normal, the whole range is decoded first: the time
-/// stretch searches it both ways.
-pub(crate) fn stream_audio_segment(
+/// stretch searches it both ways. `on_samples` meanwhile receives nothing at each
+/// decoded buffer, so that it can stop.
+pub(crate) fn stream_audio_segment_while(
     request: &AudioSegmentRequest,
-    on_samples: &mut dyn FnMut(&[f32]),
+    on_samples: &mut dyn FnMut(&[f32]) -> ControlFlow<()>,
 ) -> Result<(), MediaError> {
     if request.speed != PlaybackSpeed::NORMAL {
-        on_samples(decode_audio_segment(request)?.interleaved_samples());
+        let mut answer = ControlFlow::Continue(());
+        let decoded = decode_requested_range(request, &mut |_| {
+            answer = on_samples(&[]);
+            answer
+        })?;
+        if answer.is_continue() {
+            // Nothing is left to stop.
+            let _ = on_samples(fit_to_request(decoded, request).interleaved_samples());
+        }
         return Ok(());
     }
     let mut output = ExactLengthOutput::new(request.output_samples_per_channel, on_samples);
@@ -103,7 +114,15 @@ pub(crate) fn stream_audio_segment(
         });
         fitter.push(&sound.interleaved_samples, &mut output);
         sound.forget_samples();
+        if output.is_stopped() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
     })?;
+    if output.is_stopped() {
+        return Ok(());
+    }
     if let Some(fitter) = fitter {
         fitter.finish(&mut output);
     }
@@ -196,10 +215,10 @@ struct SoundDecoder<'path> {
 
 /// Decodes the sound of the requested range and the margin around it. After each
 /// piece, `on_decoded` may use what is decoded so far and forget it
-/// ([`DecodedSound::forget_samples`]).
+/// ([`DecodedSound::forget_samples`]), and stop the decoding there.
 fn decode_requested_range(
     request: &AudioSegmentRequest,
-    on_decoded: &mut dyn FnMut(&mut DecodedSound),
+    on_decoded: &mut dyn FnMut(&mut DecodedSound) -> ControlFlow<()>,
 ) -> Result<DecodedSound, MediaError> {
     validate_request(request)?;
     let decode_from = request
@@ -282,11 +301,12 @@ fn pass_mp3_frames_before(extractor: &mut MediaExtractor, time_in_microseconds: 
 
 impl SoundDecoder<'_> {
     /// Feeds the decoder and collects its sound until `end_in_microseconds` (source
-    /// time) is passed or the file ends, telling `on_decoded` after each piece.
+    /// time) is passed or the file ends, telling `on_decoded` after each piece,
+    /// which may stop it.
     fn decode_until(
         &mut self,
         end_in_microseconds: i64,
-        on_decoded: &mut dyn FnMut(&mut DecodedSound),
+        on_decoded: &mut dyn FnMut(&mut DecodedSound) -> ControlFlow<()>,
     ) -> Result<(), MediaError> {
         let mut stall_watch = StallWatch::new();
         let mut is_first_buffer = true;
@@ -349,7 +369,9 @@ impl SoundDecoder<'_> {
                     self.sound.sample_rate_in_hertz = sample_rate_in_hertz;
                     is_first_buffer = false;
                 }
-                self.append_at(buffer_time, &stereo, on_decoded);
+                if self.append_at(buffer_time, &stereo, on_decoded).is_break() {
+                    return Ok(());
+                }
             }
             if is_end_of_stream || buffer_time > end_in_microseconds {
                 return Ok(());
@@ -375,12 +397,13 @@ impl SoundDecoder<'_> {
     }
 
     /// Adds decoded sound starting at `buffer_time`, filling any gap with silence.
+    /// Gives what `on_decoded` answered last.
     fn append_at(
         &mut self,
         buffer_time_in_microseconds: i64,
         stereo: &[f32],
-        on_decoded: &mut dyn FnMut(&mut DecodedSound),
-    ) {
+        on_decoded: &mut dyn FnMut(&mut DecodedSound) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
         let sound = &mut self.sound;
         let sample_rate = sound.sample_rate_in_hertz;
         let expected_time = sound.first_sample_time_in_microseconds
@@ -397,12 +420,12 @@ impl SoundDecoder<'_> {
                 let length_with_silence =
                     sound.interleaved_samples.len() + silent_frames * STEREO_CHANNEL_COUNT;
                 sound.interleaved_samples.resize(length_with_silence, 0.0);
-                on_decoded(sound);
+                on_decoded(sound)?;
                 missing_frames -= silent_frames;
             }
         }
         sound.interleaved_samples.extend_from_slice(stereo);
-        on_decoded(sound);
+        on_decoded(sound)
     }
 
     /// Reads the decoder's current sample rate, channel count and sample encoding.

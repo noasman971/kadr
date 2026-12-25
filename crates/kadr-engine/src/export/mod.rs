@@ -22,8 +22,10 @@ pub(crate) mod audio_mixer;
 pub(crate) mod clip_layers;
 pub(crate) mod frame_composer;
 mod gif_palette;
+mod open_sources;
 mod sound_export;
 mod still_picture;
+mod video_pipeline;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,20 +37,19 @@ use kadr_core::effect::{EffectKind, Stabilization, TrackedBlur};
 use kadr_core::ids::EffectId;
 use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
-use kadr_media::audio_buffer::sample_index_at;
 use kadr_media::{
-    EncodingSpeed, ExportSink, ExportSinkSettings, MediaBackend, MediaError, VideoCodec,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, MediaError, VideoCodec,
     VideoEncoderPreference, VideoQuality,
 };
 use kadr_render::{
     MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER, MAXIMUM_COLOR_LUTS_PER_LAYER, RenderError,
-    RendererPreference, create_renderer,
+    RendererPreference,
 };
 
-use audio_mixer::mix_timeline_sound;
-use frame_composer::FrameComposer;
+use video_pipeline::{VideoToWrite, write_video};
 
 use crate::clip_geometry::timeline_range_showing_source;
+use crate::color_grading::ColorTableLibrary;
 use crate::region_tracking::tracked_blur_frames_never_analysed;
 use crate::stabilization::{partly_corrected_frame_count_between, stabilization_covers_clip};
 
@@ -287,8 +288,10 @@ pub fn export_file(
 
 /// Renders `project` to an MP4 file.
 ///
-/// `on_progress` is called after every frame. `cancellation` is checked before
-/// every frame.
+/// The frames are prepared, drawn and compressed by three threads at once, while
+/// others mix the sound (`video_pipeline.rs`). `on_progress` is called on this
+/// one, once for every frame written. `cancellation` is checked before every
+/// frame.
 ///
 /// # Errors
 ///
@@ -381,65 +384,36 @@ fn write_export(
     let settings = project.settings();
     let duration = project.timeline().duration();
     let total_frame_count = settings.frame_rate.frame_count_covering(duration);
-    let sample_rate = settings.audio_sample_rate_in_hertz;
-
-    let timeline_sound = mix_timeline_sound(project, backend, cancellation)?;
-    let mut sink = backend.create_export_sink(&ExportSinkSettings {
+    let sink_settings = ExportSinkSettings {
         output_path: temporary_path.to_path_buf(),
         width_in_pixels: settings.canvas_size.width_in_pixels,
         height_in_pixels: settings.canvas_size.height_in_pixels,
         frame_rate: settings.frame_rate,
-        audio_sample_rate_in_hertz: sample_rate,
+        audio_sample_rate_in_hertz: settings.audio_sample_rate_in_hertz,
         video_codec: request.video_codec,
         video_quality: request.video_quality,
         video_encoder_preference: request.video_encoder_preference,
         encoding_speed: request.encoding_speed,
-    })?;
-    let encoder_name = sink.video_encoder_name().to_string();
-    let mut composer = FrameComposer::new(create_renderer(request.renderer_preference)?);
-    let renderer_description = composer.renderer_description();
-    let mut written_sample_count = 0;
-
-    for frame_index in 0..total_frame_count {
-        if cancellation.is_cancelled() {
-            return Err(ExportError::Cancelled);
-        }
-        let frame_start = settings.frame_rate.timestamp_of_frame(frame_index);
-        let frame = composer.compose_frame_at::<ExportError>(project, backend, frame_start)?;
-        sink.write_video_frame(&frame)?;
-
-        // Keep sound and pictures advancing together in the file.
-        let next_frame_start = settings.frame_rate.timestamp_of_frame(frame_index + 1);
-        let sound_end_sample = sample_index_at(next_frame_start, sample_rate)
-            .min(timeline_sound.samples_per_channel());
-        write_sound_range(
-            sink.as_mut(),
-            &timeline_sound,
-            written_sample_count,
-            sound_end_sample,
-        )?;
-        written_sample_count = sound_end_sample.max(written_sample_count);
-
-        on_progress(ExportProgress {
-            encoded_frame_count: frame_index + 1,
+    };
+    let written_video = write_video(
+        VideoToWrite {
+            project,
+            backend,
+            sink_settings: &sink_settings,
+            renderer_preference: request.renderer_preference,
             total_frame_count,
-        });
-    }
-    write_sound_range(
-        sink.as_mut(),
-        &timeline_sound,
-        written_sample_count,
-        timeline_sound.samples_per_channel(),
+            cancellation,
+        },
+        on_progress,
     )?;
-    sink.finish()?;
 
     Ok(ExportReport {
         output_path: temporary_path.to_path_buf(),
         frame_count: total_frame_count,
         duration,
-        encoder_name,
-        renderer_description,
-        warnings: describe_unrendered_parts(project, &mut composer),
+        encoder_name: written_video.encoder_name,
+        renderer_description: written_video.renderer_description,
+        warnings: written_video.warnings,
     })
 }
 
@@ -533,29 +507,12 @@ fn frames_never_analysed_warning(
     ))
 }
 
-/// Writes samples `first_sample..end_sample` of the mixed sound.
-pub(crate) fn write_sound_range(
-    sink: &mut dyn ExportSink,
-    timeline_sound: &kadr_media::AudioBuffer,
-    first_sample: usize,
-    end_sample: usize,
-) -> Result<(), MediaError> {
-    if end_sample <= first_sample {
-        return Ok(());
-    }
-    let samples = timeline_sound.interleaved_range(first_sample, end_sample - first_sample);
-    sink.write_audio(&kadr_media::AudioBuffer::from_interleaved_stereo(
-        timeline_sound.sample_rate_in_hertz(),
-        samples.to_vec(),
-    ))
-}
-
 /// Lists, in plain words, what could not be rendered as asked. LUT files are
-/// asked of `composer`, which read them while rendering (or reads them now, for
-/// clips that were never shown).
+/// asked of `color_tables`, read while rendering (or now, for clips that were
+/// never shown).
 pub(crate) fn describe_unrendered_parts(
     project: &Project,
-    composer: &mut FrameComposer,
+    color_tables: &mut ColorTableLibrary,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
     for (_, clip) in project.timeline().all_clips() {
@@ -575,8 +532,7 @@ pub(crate) fn describe_unrendered_parts(
                     color_lut_count += 1;
                     let is_applied = color_lut_count <= MAXIMUM_COLOR_LUTS_PER_LAYER
                         && color_lut.strength_fraction > 0.0;
-                    if is_applied && let Err(error) = composer.color_table_at(&color_lut.file_path)
-                    {
+                    if is_applied && let Err(error) = color_tables.table_at(&color_lut.file_path) {
                         warnings.push(format!(
                             "the colour LUT (effect {}) of clip {} was not applied: {error}",
                             effect.id, clip.id

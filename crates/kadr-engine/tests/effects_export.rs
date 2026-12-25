@@ -27,7 +27,10 @@ use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::speed_ramp::SpeedRampPreset;
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
+use kadr_engine::built_in_looks::ReadyLook;
+use kadr_engine::look_tiles::{LOOK_TILE_COUNT, look_tiles_of_clip};
 use kadr_engine::preview::PreviewRenderer;
+use kadr_engine::proxies::ReadyProxies;
 use kadr_engine::still_frames::{clip_pictures_at, timeline_pictures_at};
 use kadr_engine::{
     ExportCancellation, ExportReport, ExportRequest, RendererPreference, export_project,
@@ -224,7 +227,7 @@ fn moving_white_box() -> EffectKind {
         shape: BlurShape::Rectangle,
         margin_in_percent: 0.0,
         edge_softness_in_pixels: 0.0,
-        region_samples: vec![region_sample(0, 0.0), region_sample(2, 160.0)],
+        region_samples: vec![region_sample(0, 0.0), region_sample(2, 160.0)].into(),
         hand_placed_boxes: Vec::new(),
         off_stretches: Vec::new(),
     })
@@ -360,7 +363,7 @@ fn white_box_analysed_on_the_first_second() -> EffectKind {
         shape: BlurShape::Rectangle,
         margin_in_percent: 100.0,
         edge_softness_in_pixels: 0.0,
-        region_samples: vec![sample_at(0), sample_at(1)],
+        region_samples: vec![sample_at(0), sample_at(1)].into(),
         hand_placed_boxes: Vec::new(),
         off_stretches: Vec::new(),
     })
@@ -685,4 +688,93 @@ fn the_preview_follows_a_lut_file_written_again() {
     std::fs::write(&look, ALL_GREEN_CUBE).unwrap();
     let (u, v) = preview_chroma();
     assert!(u < 80 && v < 80, "green: U = {u}, V = {v}");
+}
+
+#[test]
+fn a_ready_look_whose_file_is_gone_is_drawn_and_reported_as_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let red = red_video(directory.path());
+    let written = ReadyLook::Night.write_cube_file(directory.path()).unwrap();
+    let gone = directory
+        .path()
+        .join("moved")
+        .join(ReadyLook::Night.file_name());
+    let time = [Timestamp::from_milliseconds(500)];
+    let picture_with = |look: &Path| {
+        let project = project_with_effects(&red, 1, vec![color_lut(look, 0.7)]);
+        timeline_pictures_at(
+            &project,
+            &test_media_backend(),
+            RendererPreference::CpuOnly,
+            &time,
+        )
+        .unwrap()
+    };
+    assert_eq!(picture_with(&written), picture_with(&gone));
+
+    let project = project_with_effects(&red, 1, vec![color_lut(&gone, 0.7)]);
+    let (_, report) = export(&project, directory.path(), RendererPreference::CpuOnly);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn no_two_look_tiles_are_the_same() {
+    // On a dull red: several looks leave black, white and pure red as they are.
+    let duller = EffectKind::ColorAdjustment(ColorAdjustment {
+        saturation_multiplier: 0.5,
+        ..ColorAdjustment::NEUTRAL
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let project = project_with_effects(&red_video(directory.path()), 1, vec![duller]);
+    let clip_id = project.timeline().clip_ids()[0];
+    let moment = Timestamp::from_milliseconds(500);
+    let backend = test_media_backend();
+    let tiles =
+        look_tiles_of_clip(&project, &backend, &ReadyProxies::new(), clip_id, moment).unwrap();
+    let colors: Vec<_> = tiles.iter().map(|tile| tile.get_pixel(120, 90).0).collect();
+    for (index, color) in colors.iter().enumerate() {
+        assert!(
+            !colors[..index].contains(color),
+            "tile {index} is another one's: {colors:?}"
+        );
+    }
+}
+
+#[test]
+fn look_tiles_show_the_clips_own_frame_and_never_what_a_blur_hides() {
+    let directory = tempfile::tempdir().unwrap();
+    let video = barcode_video(directory.path());
+    let backend = test_media_backend();
+    let moment = Timestamp::from_milliseconds(500);
+    let tiles_with = |effects| {
+        let project = project_with_effects(&video, 2, effects);
+        let clip_id = project.timeline().clip_ids()[0];
+        let proxies = ReadyProxies::new();
+        let tiles_at = |time| look_tiles_of_clip(&project, &backend, &proxies, clip_id, time);
+        // A moment past the clip's end gives its last frame, and still thirteen.
+        let after = tiles_at(Timestamp::from_whole_seconds(9));
+        assert_eq!(after.unwrap().len(), LOOK_TILE_COUNT);
+        tiles_at(moment).unwrap()
+    };
+
+    let plain = tiles_with(Vec::new());
+    assert_eq!(plain.len(), 13);
+    assert!(plain.iter().all(|tile| tile.dimensions() == (240, 180)));
+    // A black bar stays dark in every look.
+    let is_dark = |picture: &RgbaImage| picture.get_pixel(180, 90).0[0] < 60;
+    assert!(plain.iter().all(is_dark));
+
+    // The blur's white box, over the same place, in every tile.
+    let hidden = tiles_with(vec![white_box_analysed_on_the_first_second()]);
+    for (index, tile) in hidden.iter().enumerate() {
+        assert!(!is_dark(tile), "the blur is missing from tile {index}");
+    }
+
+    // The clip's own colour adjustments come first: all black here.
+    let darkest = EffectKind::ColorAdjustment(ColorAdjustment {
+        exposure_in_stops: -10.0,
+        ..ColorAdjustment::NEUTRAL
+    });
+    let dark = tiles_with(vec![darkest]);
+    assert!(dark[0].pixels().all(|pixel| pixel.0[0] < 20));
 }

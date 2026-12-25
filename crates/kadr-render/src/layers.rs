@@ -1,6 +1,8 @@
 //! What to draw: layers, their placement on the canvas, and the geometry shared
 //! by the CPU and GPU renderers.
 
+use std::sync::Arc;
+
 use kadr_core::clip::{AnimatableProperty, Clip, ClipContent, CropInsets};
 use kadr_core::color::Color;
 use kadr_core::compositing::BlendMode;
@@ -340,8 +342,9 @@ impl SourceToCanvasMapping {
 /// A picture to draw, and how.
 #[derive(Debug, Clone, Copy)]
 pub struct VisualLayer<'picture> {
-    /// The source picture (YUV or RGBA).
-    pub picture: &'picture VideoFrame,
+    /// The source picture (YUV or RGBA). A renderer that holds on to it knows
+    /// that a later layer shows the same one, and does not load it again.
+    pub picture: &'picture Arc<VideoFrame>,
     /// Where and how to draw it.
     pub placement: LayerPlacement,
     /// Colour adjustments applied in order (at most

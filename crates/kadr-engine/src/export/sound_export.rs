@@ -2,19 +2,16 @@
 //! (decision record 0102).
 //!
 //! The sound is the same mix the MP4 export writes (every clip on a track
-//! that is heard, with its volume), written in one-second pieces so that the
-//! progress moves and a cancellation stops it quickly.
+//! that is heard, with its volume), mixed and written in one-second pieces so
+//! that the progress moves and a cancellation stops it quickly.
 
 use std::path::{Path, PathBuf};
 
 use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
-use kadr_media::{
-    AudioBuffer, MediaBackend, MediaError, SoundExportSink, SoundExportSinkSettings,
-    SoundFileFormat,
-};
+use kadr_media::{MediaBackend, SoundExportSinkSettings, SoundFileFormat};
 
-use super::audio_mixer::mix_timeline_sound;
+use super::audio_mixer::with_timeline_sound;
 use super::{ExportCancellation, ExportError, ExportProgress, ExportReport, write_then_place};
 use crate::clip_sound::clip_sound_recipe;
 
@@ -40,8 +37,8 @@ pub fn timeline_has_sound(project: &Project) -> bool {
         .any(|clip| clip_sound_recipe(project, clip, sample_rate).is_some())
 }
 
-/// How many steps a sound export's progress counts: mixing, then every
-/// second written.
+/// How many steps a sound export's progress counts: the first second mixed,
+/// then every second written.
 pub(super) fn total_step_count(project: &Project) -> u64 {
     1 + whole_seconds_covering(project.timeline().duration())
 }
@@ -54,7 +51,7 @@ fn whole_seconds_covering(duration: TimeSpan) -> u64 {
 
 /// Writes the mixed sound of `project`'s whole timeline to a sound file.
 ///
-/// `on_progress` is called once the sound is mixed and after every second
+/// `on_progress` is called once the first second is mixed and after every second
 /// written. `cancellation` is checked between them.
 ///
 /// # Errors
@@ -114,35 +111,37 @@ fn write_sound_file(
 ) -> Result<ExportReport, ExportError> {
     let total_frame_count = total_step_count(project);
     let sample_rate = project.settings().audio_sample_rate_in_hertz;
-    let timeline_sound = mix_timeline_sound(project, backend, cancellation)?;
-    on_progress(ExportProgress {
-        encoded_frame_count: 1,
-        total_frame_count,
-    });
-    let mut sink = backend.create_sound_export_sink(&SoundExportSinkSettings {
+    let sink_settings = SoundExportSinkSettings {
         output_path: temporary_path.to_path_buf(),
         audio_sample_rate_in_hertz: sample_rate,
         format: request.format,
-    })?;
-    let encoder_name = sink.encoder_name().to_string();
-    let samples_per_piece = sample_rate as usize;
-    let sample_count = timeline_sound.samples_per_channel();
-    let mut first_sample = 0;
-    let mut steps_done = 1;
-    while first_sample < sample_count {
-        if cancellation.is_cancelled() {
-            return Err(ExportError::Cancelled);
-        }
-        let end_sample = (first_sample + samples_per_piece).min(sample_count);
-        write_sound_piece(sink.as_mut(), &timeline_sound, first_sample, end_sample)?;
-        first_sample = end_sample;
-        steps_done += 1;
+    };
+    let mut report = |encoded_frame_count: u64| {
         on_progress(ExportProgress {
-            encoded_frame_count: steps_done.min(total_frame_count),
+            encoded_frame_count: encoded_frame_count.min(total_frame_count),
             total_frame_count,
         });
-    }
-    sink.finish()?;
+    };
+    let encoder_name = with_timeline_sound(project, backend, cancellation, |sound| {
+        let mut end_sample = sample_rate as usize;
+        let mut piece = sound.take_until(end_sample)?;
+        let mut steps_done = 1;
+        report(steps_done);
+        let mut sink = backend.create_sound_export_sink(&sink_settings)?;
+        let encoder_name = sink.encoder_name().to_string();
+        while piece.samples_per_channel() > 0 {
+            if cancellation.is_cancelled() {
+                return Err(ExportError::Cancelled);
+            }
+            sink.write_audio(&piece)?;
+            steps_done += 1;
+            report(steps_done);
+            end_sample += sample_rate as usize;
+            piece = sound.take_until(end_sample)?;
+        }
+        sink.finish()?;
+        Ok(encoder_name)
+    })?;
     Ok(ExportReport {
         output_path: temporary_path.to_path_buf(),
         frame_count: 0,
@@ -151,17 +150,4 @@ fn write_sound_file(
         renderer_description: String::new(),
         warnings: Vec::new(),
     })
-}
-
-fn write_sound_piece(
-    sink: &mut dyn SoundExportSink,
-    timeline_sound: &AudioBuffer,
-    first_sample: usize,
-    end_sample: usize,
-) -> Result<(), MediaError> {
-    let samples = timeline_sound.interleaved_range(first_sample, end_sample - first_sample);
-    sink.write_audio(&AudioBuffer::from_interleaved_stereo(
-        timeline_sound.sample_rate_in_hertz(),
-        samples.to_vec(),
-    ))
 }

@@ -20,37 +20,38 @@
 
 mod device;
 mod pipelines;
+mod read_back;
 mod resources;
 mod transitions;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc;
+use std::sync::Arc;
 
-use kadr_media::{VideoFrame, YuvColorSpace, YuvPicture};
+use kadr_media::{VideoFrame, YuvColorSpace};
 
 pub use device::ADAPTER_ENVIRONMENT_VARIABLE;
-use device::open_device;
-use pipelines::Pipelines;
+use device::{SharedGpu, shared_gpu};
+use read_back::{FrameOnTheGpu, FrameReadBack};
 use resources::{
-    LayerSlot, OutputPlane, OutputTargets, PictureTextures, TextureWithView,
-    create_color_lut_texture, create_texture, floats_as_bytes,
+    LayerSlot, OutputTargets, PictureTextures, TextureWithView, create_color_lut_texture,
+    create_texture, floats_as_bytes,
 };
 
 use crate::blend_modes::shader_index;
 use crate::color_adjustment::{MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER, shader_values};
 use crate::color_lookup_table::{LayerColorLut, NO_LUT_SHADER_ROWS};
 use crate::layers::{COVERED_EDGE_MARGIN_IN_PIXELS, CanvasDescription, LayerGeometry, VisualLayer};
-use crate::renderer::{FrameRenderer, RenderError, pass_through_frame};
+use crate::renderer::{FrameRenderer, RenderError, StartedFrame, pass_through_frame};
 use crate::transition_combining::{DrawingStep, LayerTransition, drawing_steps};
 use kadr_core::compositing::BlendMode;
 use transitions::{PreparedTransition, TransitionDrawing};
 
 /// Renders frames on the GPU.
+///
+/// The renderers alive at one time share the GPU's device and programs; the
+/// textures below are this one's.
 pub struct GpuRenderer {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    adapter_description: String,
-    pipelines: Pipelines,
+    gpu: Arc<SharedGpu>,
     picture_sampler: wgpu::Sampler,
     /// Bound in place of the U and V planes when drawing an RGBA picture.
     placeholder_plane: TextureWithView,
@@ -95,15 +96,15 @@ struct PreparedLayer {
 }
 
 impl GpuRenderer {
-    /// Opens the most powerful GPU and prepares the programs.
+    /// Opens the most powerful GPU and prepares the programs, or shares those of
+    /// the renderers already there.
     ///
     /// # Errors
     ///
     /// Fails when no graphics adapter can be opened.
     pub fn new() -> Result<Self, RenderError> {
-        let open_device = open_device()?;
-        let device = open_device.device;
-        let pipelines = Pipelines::create(&device);
+        let gpu = shared_gpu()?;
+        let device = &gpu.device;
         let picture_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Kadr picture sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -112,21 +113,18 @@ impl GpuRenderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let transition_drawing = TransitionDrawing::new(&device);
+        let transition_drawing = TransitionDrawing::new(device);
         let placeholder_plane = create_texture(
-            &device,
+            device,
             "Kadr placeholder plane",
             (1, 1),
             pipelines::PLANE_FORMAT,
             wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let placeholder_color_lut =
-            create_color_lut_texture(&device, &open_device.queue, [1, 1, 1], &[0.0; 4]);
+            create_color_lut_texture(device, &gpu.queue, [1, 1, 1], &[0.0; 4]);
         Ok(Self {
-            device,
-            queue: open_device.queue,
-            adapter_description: open_device.adapter_description,
-            pipelines,
+            gpu,
             picture_sampler,
             placeholder_plane,
             placeholder_color_lut,
@@ -147,9 +145,9 @@ impl GpuRenderer {
             self.output_targets = None;
         }
         let (device, queue, layout) = (
-            &self.device,
-            &self.queue,
-            &self.pipelines.output_bind_group_layout,
+            &self.gpu.device,
+            &self.gpu.queue,
+            &self.gpu.pipelines.output_bind_group_layout,
         );
         self.output_targets.get_or_insert_with(|| {
             OutputTargets::new(
@@ -184,16 +182,17 @@ impl GpuRenderer {
             return None;
         }
         while self.layer_slots.len() <= slot_index {
-            self.layer_slots.push(LayerSlot::new(&self.device));
+            self.layer_slots.push(LayerSlot::new(&self.gpu.device));
         }
         let color_lut = layer.color_lut.filter(LayerColorLut::is_visible);
         if let Some(color_lut) = color_lut {
             self.upload_color_lut(color_lut);
         }
         let uniforms = layer_uniforms(canvas, &geometry, layer, (opacity, blend_mode), color_lut);
-        self.layer_slots[slot_index].upload_picture(&self.device, &self.queue, picture);
+        self.layer_slots[slot_index].upload_picture(&self.gpu.device, &self.gpu.queue, picture);
         let slot = &self.layer_slots[slot_index];
-        self.queue
+        self.gpu
+            .queue
             .write_buffer(&slot.uniform_buffer, 0, &floats_as_bytes(&uniforms));
         let (first, second, third, is_yuv) = match slot.textures()? {
             PictureTextures::Rgba { rgba, .. } => (
@@ -213,40 +212,43 @@ impl GpuRenderer {
             .and_then(|color_lut| self.color_lut_textures.get(&color_lut.table.fingerprint()))
             .map_or(&self.placeholder_color_lut.view, |texture| &texture.view);
         let backdrop_view = &self.output_targets.as_ref()?.backdrop.view;
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Kadr layer bindings"),
-            layout: &self.pipelines.layer_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: slot.uniform_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.picture_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(first),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(second),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(third),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(color_lut_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(backdrop_view),
-                },
-            ],
-        });
+        let bind_group = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Kadr layer bindings"),
+                layout: &self.gpu.pipelines.layer_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: slot.uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.picture_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(first),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(second),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(third),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(color_lut_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(backdrop_view),
+                    },
+                ],
+            });
         Some(PreparedLayer {
             is_yuv,
             reads_backdrop: blend_mode != BlendMode::Normal,
@@ -257,7 +259,7 @@ impl GpuRenderer {
     /// Uploads the LUT's table, unless a layer already did.
     fn upload_color_lut(&mut self, color_lut: LayerColorLut<'_>) {
         let table = color_lut.table;
-        let (device, queue) = (&self.device, &self.queue);
+        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         self.color_lut_textures
             .entry(table.fingerprint())
             .or_insert_with(|| {
@@ -313,8 +315,7 @@ impl GpuRenderer {
                         continue;
                     };
                     let prepared = self.transition_drawing.prepare(
-                        &self.device,
-                        &self.queue,
+                        &self.gpu,
                         canvas,
                         targets,
                         (transition_count, transition),
@@ -343,8 +344,10 @@ impl GpuRenderer {
         canvas: &CanvasDescription,
         steps: &[PreparedStep],
         targets: &OutputTargets,
+        read_back: &FrameReadBack,
     ) -> wgpu::CommandBuffer {
         let mut encoder = self
+            .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Kadr frame"),
@@ -374,6 +377,7 @@ impl GpuRenderer {
             } else {
                 if let Some(PreparedStep::Transition(transition)) = steps.get(bounds[0]) {
                     self.transition_drawing.record_sides(
+                        self.gpu.transition_programs(),
                         &mut encoder,
                         transition,
                         |pass, side_layers| {
@@ -397,7 +401,8 @@ impl GpuRenderer {
                         self.draw_layers(&mut canvas_pass, std::slice::from_ref(prepared_layer));
                     }
                     PreparedStep::Transition(transition) => {
-                        self.transition_drawing
+                        self.gpu
+                            .transition_programs()
                             .draw_combined(&mut canvas_pass, transition);
                     }
                 }
@@ -410,7 +415,7 @@ impl GpuRenderer {
                 &[&targets.luma.target.view],
                 wgpu::LoadOp::Clear(wgpu::Color::BLACK),
             );
-            luma_pass.set_pipeline(&self.pipelines.luma_output);
+            luma_pass.set_pipeline(&self.gpu.pipelines.luma_output);
             luma_pass.set_bind_group(0, &targets.output_bind_group, &[]);
             luma_pass.draw(0..3, 0..1);
         }
@@ -422,23 +427,71 @@ impl GpuRenderer {
                 &chroma_views,
                 wgpu::LoadOp::Clear(wgpu::Color::BLACK),
             );
-            chroma_pass.set_pipeline(&self.pipelines.chroma_output);
+            chroma_pass.set_pipeline(&self.gpu.pipelines.chroma_output);
             chroma_pass.set_bind_group(0, &targets.output_bind_group, &[]);
             chroma_pass.draw(0..3, 0..1);
         }
-        for plane in [&targets.luma, &targets.chroma_u, &targets.chroma_v] {
-            plane.record_copy_to_readback(&mut encoder);
-        }
+        read_back.record_copies(targets, &mut encoder);
         encoder.finish()
+    }
+
+    /// Loads what a frame shows and asks the GPU to draw it. The textures serve
+    /// the frame after it at once: the GPU does what it is asked in order.
+    fn send_frame(
+        &mut self,
+        canvas: &CanvasDescription,
+        layers: &[VisualLayer<'_>],
+        transitions: &[LayerTransition],
+    ) -> Result<FrameOnTheGpu, RenderError> {
+        let error_scope = self
+            .gpu
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let canvas_size = (canvas.size.width_in_pixels, canvas.size.height_in_pixels);
+        self.output_targets_for(canvas_size);
+
+        self.keep_only_color_luts_of(layers);
+        for unused_slot in self.layer_slots.iter_mut().skip(layers.len()) {
+            unused_slot.forget_picture();
+        }
+        let steps = self.prepare_steps(canvas, layers, transitions);
+        let targets = self
+            .output_targets
+            .as_ref()
+            .ok_or_else(|| RenderError::GpuFailure {
+                reason: "the output targets were not created".to_string(),
+            })?;
+        let read_back = targets.free_read_backs.take(&self.gpu.device, targets);
+        let commands = self.record_frame(canvas, &steps, targets, &read_back);
+        let frame = FrameOnTheGpu::send(&self.gpu, commands, read_back, targets);
+
+        if let Some(error) = pollster::block_on(error_scope.pop()) {
+            // What failed may be the upload of a picture: the next frame uploads
+            // its own again.
+            self.layer_slots.clear();
+            return Err(RenderError::GpuFailure {
+                reason: error.to_string(),
+            });
+        }
+        Ok(frame)
+    }
+
+    /// Opens a new device if this one was lost, by this renderer or by another
+    /// one sharing it.
+    fn replace_lost_device(&mut self) -> Result<(), RenderError> {
+        if self.gpu.is_lost() {
+            *self = Self::new()?;
+        }
+        Ok(())
     }
 
     /// The program drawing `prepared_layer`.
     fn pipeline_of(&self, prepared_layer: &PreparedLayer) -> &wgpu::RenderPipeline {
         match (prepared_layer.is_yuv, prepared_layer.reads_backdrop) {
-            (false, false) => &self.pipelines.rgba_layer,
-            (true, false) => &self.pipelines.yuv_layer,
-            (false, true) => &self.pipelines.rgba_blended_layer,
-            (true, true) => &self.pipelines.yuv_blended_layer,
+            (false, false) => &self.gpu.pipelines.rgba_layer,
+            (true, false) => &self.gpu.pipelines.yuv_layer,
+            (false, true) => &self.gpu.pipelines.rgba_blended_layer,
+            (true, true) => &self.gpu.pipelines.yuv_blended_layer,
         }
     }
 }
@@ -515,7 +568,7 @@ fn layer_uniforms(
             texture_y,
         ]);
     }
-    let yuv_to_rgb_rows = match picture {
+    let yuv_to_rgb_rows = match picture.as_ref() {
         VideoFrame::Yuv420(yuv_picture) => yuv_picture.color_space().yuv_to_rgb().rows,
         VideoFrame::Rgba(_) => [[0.0; 4]; 3],
     };
@@ -554,45 +607,9 @@ fn layer_uniforms(
     uniforms
 }
 
-/// Waits until the three output planes are readable and copies them out.
-fn read_output_planes(
-    device: &wgpu::Device,
-    targets: &OutputTargets,
-) -> Result<[Vec<u8>; 3], RenderError> {
-    let planes = [&targets.luma, &targets.chroma_u, &targets.chroma_v];
-    let (sender, receiver) = mpsc::channel();
-    for plane in planes {
-        plane.request_mapping(sender.clone());
-    }
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|error| RenderError::GpuFailure {
-            reason: format!("waiting for the frame: {error}"),
-        })?;
-    for _ in planes {
-        receiver
-            .recv()
-            .map_err(|error| RenderError::GpuFailure {
-                reason: format!("reading the frame back: {error}"),
-            })?
-            .map_err(|error| RenderError::GpuFailure {
-                reason: format!("reading the frame back: {error}"),
-            })?;
-    }
-    let [luma, chroma_u, chroma_v] = planes.map(OutputPlane::take_mapped_rows);
-    let reading_failure = |error: wgpu::MapRangeError| RenderError::GpuFailure {
-        reason: format!("reading the frame back: {error}"),
-    };
-    Ok([
-        luma.map_err(reading_failure)?,
-        chroma_u.map_err(reading_failure)?,
-        chroma_v.map_err(reading_failure)?,
-    ])
-}
-
 impl FrameRenderer for GpuRenderer {
     fn description(&self) -> String {
-        self.adapter_description.clone()
+        self.gpu.adapter_description.clone()
     }
 
     fn render_frame_with_transitions(
@@ -604,38 +621,153 @@ impl FrameRenderer for GpuRenderer {
         if let Some(frame) = pass_through_frame(canvas, layers, transitions) {
             return Ok(frame);
         }
-        let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let canvas_size = (canvas.size.width_in_pixels, canvas.size.height_in_pixels);
-        self.output_targets_for(canvas_size);
+        self.replace_lost_device()?;
+        self.send_frame(canvas, layers, transitions)
+            .and_then(FrameOnTheGpu::finish)
+            .or_else(|error| {
+                if !self.gpu.is_lost() {
+                    return Err(error);
+                }
+                self.replace_lost_device()?;
+                self.send_frame(canvas, layers, transitions)?.finish()
+            })
+    }
 
-        self.keep_only_color_luts_of(layers);
-        let steps = self.prepare_steps(canvas, layers, transitions);
-        let targets = self
-            .output_targets
-            .as_ref()
-            .ok_or_else(|| RenderError::GpuFailure {
-                reason: "the output targets were not created".to_string(),
-            })?;
-        let commands = self.record_frame(canvas, &steps, targets);
-        self.queue.submit([commands]);
-        let [y_plane, u_plane, v_plane] = read_output_planes(&self.device, targets)?;
-
-        if let Some(error) = pollster::block_on(error_scope.pop()) {
-            return Err(RenderError::GpuFailure {
-                reason: error.to_string(),
-            });
+    fn start_frame(
+        &mut self,
+        canvas: &CanvasDescription,
+        layers: &[VisualLayer<'_>],
+        transitions: &[LayerTransition],
+    ) -> Result<StartedFrame, RenderError> {
+        if let Some(frame) = pass_through_frame(canvas, layers, transitions) {
+            return Ok(StartedFrame::finished_by(|| Ok(frame)));
         }
-        YuvPicture::from_planes(
-            canvas_size.0,
-            canvas_size.1,
-            y_plane,
-            u_plane,
-            v_plane,
-            YuvColorSpace::BT709_LIMITED,
-        )
-        .map(VideoFrame::Yuv420)
-        .map_err(|error| RenderError::GpuFailure {
-            reason: error.to_string(),
-        })
+        self.replace_lost_device()?;
+        self.send_frame(canvas, layers, transitions)
+            .map(|frame| StartedFrame::finished_by(|| frame.finish()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{Rgba, RgbaImage};
+    use kadr_core::color::Color;
+    use kadr_core::media_asset::PictureSize;
+
+    use super::*;
+    use crate::layers::LayerPlacement;
+    use crate::picture_effects::PictureEffects;
+
+    /// The only test of this program that opens a GPU, on purpose: several at
+    /// once crash the software adapters (see `tests/gpu_matches_cpu.rs`), which
+    /// are spared the threads and the loss for the same reason.
+    #[test]
+    fn renderers_share_a_device_until_the_last_one_goes() {
+        let Ok(mut first) = GpuRenderer::new() else {
+            assert!(
+                std::env::var("KADR_REQUIRE_GPU").is_err(),
+                "a GPU is required"
+            );
+            return;
+        };
+        let mut second = GpuRenderer::new().unwrap();
+        if !first.gpu.can_be_shared() {
+            assert!(!Arc::ptr_eq(&first.gpu, &second.gpu));
+            return;
+        }
+        assert!(Arc::ptr_eq(&first.gpu, &second.gpu));
+        let [found, expected] = [
+            device::find_adapter(),
+            device::most_powerful_adapter_of(wgpu::Backends::all()),
+        ]
+        .map(|found| found.unwrap().1.get_info());
+        assert_eq!(found, expected, "the quick search finds the same adapter");
+
+        let pictures = [
+            picture_drawn_by(&mut first, 40),
+            picture_drawn_by(&mut second, 200),
+        ];
+        assert!(pictures[0] != pictures[1]);
+        if !device::software_adapter_requested() {
+            check_that_two_threads_can_draw(&mut first, &mut second, &pictures);
+            check_that_a_lost_device_is_replaced(&mut first, &mut second, &pictures);
+        }
+
+        let shared = Arc::downgrade(&first.gpu);
+        drop(first);
+        assert!(shared.upgrade().is_some());
+        drop(second);
+        assert!(shared.upgrade().is_none(), "nothing keeps the device open");
+    }
+
+    /// Each renderer gets its own picture, never the other's.
+    fn check_that_two_threads_can_draw(
+        first: &mut GpuRenderer,
+        second: &mut GpuRenderer,
+        pictures: &[VideoFrame; 2],
+    ) {
+        std::thread::scope(|scope| {
+            for (renderer, brightness, expected) in
+                [(first, 40, &pictures[0]), (second, 200, &pictures[1])]
+            {
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        assert!(picture_drawn_by(renderer, brightness) == *expected);
+                    }
+                });
+            }
+        });
+    }
+
+    /// The renderers that used the device open one together at their next frame.
+    fn check_that_a_lost_device_is_replaced(
+        first: &mut GpuRenderer,
+        second: &mut GpuRenderer,
+        pictures: &[VideoFrame; 2],
+    ) {
+        let lost = Arc::downgrade(&first.gpu);
+        let picture = picture_of(90);
+        let started = first.start_frame(&CANVAS, &[layer_showing(&picture)], &[]);
+        first.gpu.device.destroy();
+        let _ = first.gpu.device.poll(wgpu::PollType::Poll);
+        // Whether the frame on its way was drawn before or not, nothing waits
+        // for it for ever.
+        let _ = started.unwrap().finish();
+        assert!(picture_drawn_by(first, 40) == pictures[0]);
+        assert!(picture_drawn_by(second, 200) == pictures[1]);
+        assert!(Arc::ptr_eq(&first.gpu, &second.gpu));
+        assert!(lost.upgrade().is_none(), "the lost device is closed");
+    }
+
+    const CANVAS: CanvasDescription = CanvasDescription {
+        size: PictureSize {
+            width_in_pixels: 64,
+            height_in_pixels: 64,
+        },
+        background: Color::BLACK,
+    };
+
+    fn picture_of(brightness: u8) -> Arc<VideoFrame> {
+        Arc::new(VideoFrame::Rgba(RgbaImage::from_fn(32, 32, |x, _| {
+            Rgba([brightness, (x * 4) as u8, 90, 255])
+        })))
+    }
+
+    fn layer_showing(picture: &Arc<VideoFrame>) -> VisualLayer<'_> {
+        VisualLayer {
+            picture,
+            placement: LayerPlacement::FITTED,
+            color_adjustments: &[],
+            color_lut: None,
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
+        }
+    }
+
+    fn picture_drawn_by(renderer: &mut GpuRenderer, brightness: u8) -> VideoFrame {
+        let picture = picture_of(brightness);
+        renderer
+            .render_frame(&CANVAS, &[layer_showing(&picture)])
+            .unwrap()
     }
 }

@@ -3,6 +3,8 @@
 
 import type { ClipView, ProjectView } from "../api/types";
 
+export { findClip } from "../timeline/clipIndex";
+
 /** Whether `clip` shows a video at `timeTicks`. */
 export function showsVideoAt(clip: ClipView, timeTicks: number): boolean {
   return clip.kind === "video" && clip.startTicks <= timeTicks && timeTicks < clip.startTicks + clip.durationTicks;
@@ -21,9 +23,4 @@ export function blurTargetClip(view: ProjectView, selectedClipIds: number[], tim
   const selected = candidates.find((clip) => selectedClipIds.includes(clip.id));
   // Tracks come in display order: the first video track is the top layer.
   return selected ?? candidates[0] ?? null;
-}
-
-/** The clip with id `clipId`, if it still exists. */
-export function findClip(view: ProjectView, clipId: number): ClipView | undefined {
-  return view.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId);
 }

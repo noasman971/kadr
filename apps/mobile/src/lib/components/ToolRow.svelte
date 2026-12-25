@@ -6,10 +6,12 @@
   used most first, after the way back to the tools of the whole project.
 -->
 <script lang="ts">
+  import { outlastsTheVideo } from "$desktop/sounds/endWithVideo";
   import type { IconName } from "$desktop/ui/icons";
 
   import Icon from "./Icon.svelte";
   import { clipAt, mainTrackOf } from "../editing/mainTrack";
+  import { moveOnTopRequestOf } from "../editing/overlayLanes";
   import { hasSoundSettings, hasSpeedSettings } from "../editing/soundAndSpeed";
   import { canFreeze } from "../editing/clipMenu";
   import type { MobileMessageKey } from "../i18n/messages.en";
@@ -64,7 +66,8 @@
     const pictureClipId = hasEditablePicture(clip) ? clip.id : undefined;
     return [
       split,
-      { icon: "music", label: "editor.music", isOff: !view || editorSession.isBusy, run: () => void editorSession.addMusic() },
+      { icon: "music", label: "editor.music", isOff: !view, run: () => editorSession.soundFinder.open() },
+      { icon: "layers", label: "overlay.add", isOff: !view || editorSession.isBusy, run: () => void editorSession.addOverlay() },
       { icon: "type", label: "editor.text", isOff: !view, run: () => editorSession.title.openNewTitle() },
       { icon: "captions", label: "editor.subtitles", isOff: isEmpty, run: () => void editorSession.openSubtitles() },
       {
@@ -103,6 +106,9 @@
     if (hasSoundSettings(clip)) {
       tools.push({ icon: "volume", label: "editor.sound", run: () => editorSession.settings.open("sound", clip.id) });
     }
+    if (view && moveOnTopRequestOf(view, clip.id)) {
+      tools.push({ icon: "arrowUpFromLine", label: "overlay.moveOnTop", run: () => void editorSession.moveClipOnTop(clip.id) });
+    }
     tools.push(remove);
     if (clip.kind === "video") {
       tools.push({ icon: "scanFace", label: "editor.blur", run: () => editorSession.blur.open(clip.id) });
@@ -136,6 +142,37 @@
     return tools;
   });
 
+  /** The tools of the selected video or photo over the main one (decision record 0157). */
+  const overlayTools = $derived.by<Tool[]>(() => {
+    const clip = editorSession.selectedOverlay?.clip;
+    if (!clip) {
+      return [];
+    }
+    const tools: Tool[] = [split];
+    if (hasSoundSettings(clip)) {
+      tools.push({ icon: "volume", label: "editor.sound", run: () => editorSession.settings.open("sound", clip.id) });
+    }
+    if (hasSpeedSettings(clip)) {
+      tools.push({ icon: "gauge", label: "editor.speed", run: () => editorSession.settings.open("speed", clip.id) });
+    }
+    if (hasEditablePicture(clip)) {
+      tools.push(
+        pictureTool("sliders", "color", clip.id),
+        pictureTool("palette", "look", clip.id),
+        pictureTool("crop", "frame", clip.id),
+        pictureTool("pipette", "key", clip.id),
+        pictureTool("blend", "blend", clip.id),
+      );
+    }
+    tools.push(
+      ...curve,
+      { icon: "ellipsis", label: "home.more", run: () => editorSession.clipMenu.open(clip.id) },
+      { icon: "arrowDownToLine", label: "overlay.moveToVideo", run: () => void editorSession.moveOverlayToVideo(clip.id) },
+      remove,
+    );
+    return tools;
+  });
+
   const soundTools = $derived.by<Tool[]>(() => {
     const clip = editorSession.selectedAudioClip?.clip;
     if (!clip) {
@@ -146,6 +183,12 @@
       { icon: "volume", label: "editor.sound", run: () => editorSession.settings.open("sound", clip.id) },
       { icon: "gauge", label: "editor.speed", isOff: !hasSpeedSettings(clip), run: () => editorSession.settings.open("speed", clip.id) },
       ...curve,
+      {
+        icon: "skipForward",
+        label: "editor.endWithVideo",
+        isOff: !view || !outlastsTheVideo(view, clip),
+        run: () => void editorSession.edit({ type: "fitSoundToVideo", clipId: clip.id }),
+      },
       remove,
     ];
   });
@@ -170,24 +213,40 @@
   });
 
   const isSomethingSelected = $derived(
-    !!(editorSession.selectedCue || editorSession.selectedTitle || editorSession.selectedClip || editorSession.selectedAudioClip),
+    !!(
+      editorSession.selectedCue ||
+      editorSession.selectedTitle ||
+      editorSession.selectedOverlay ||
+      editorSession.selectedClip ||
+      editorSession.selectedAudioClip
+    ),
   );
   const tools = $derived(
     editorSession.selectedCue
       ? cueTools
       : editorSession.selectedTitle
         ? titleTools
-        : editorSession.selectedClip
-          ? clipTools
-          : editorSession.selectedAudioClip
-            ? soundTools
-            : projectTools,
+        : editorSession.selectedOverlay
+          ? overlayTools
+          : editorSession.selectedClip
+            ? clipTools
+            : editorSession.selectedAudioClip
+              ? soundTools
+              : projectTools,
   );
 
   let row: HTMLElement | undefined = $state();
   /** What the row is about: another kind of thing shows its first tools again. */
   const subject = $derived(
-    editorSession.selectedCue ? "cue" : editorSession.selectedTitle ? "title" : isSomethingSelected ? "clip" : "project",
+    editorSession.selectedCue
+      ? "cue"
+      : editorSession.selectedTitle
+        ? "title"
+        : editorSession.selectedOverlay
+          ? "overlay"
+          : isSomethingSelected
+            ? "clip"
+            : "project",
   );
   $effect(() => {
     void subject;

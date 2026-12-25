@@ -379,6 +379,24 @@ as 120, and white, 255, as 224. **The emulator has no HEVC decoder that reads 10
 (`c2.goldfish.hevc.decoder` and `c2.android.hevc.decoder` both refuse): use VP9 profile 2
 there, and a phone for HEVC HDR videos.
 
+## How long an export takes, and the log line of each file
+
+Every video Kadr writes on the phone, export or proxy, gets one line in the same log
+(`mediacodec/writing_report.rs`, decision record 0127), without the file's name:
+
+```text
+export written: 1920x1080 by c2.qti.avc.encoder, 900 pictures in 21.40 s (42.1 a second);
+  until each picture came 14.90 s, encoding them 5.20 s;
+  until the sound came 0.60 s, encoding it 0.50 s; finishing 0.20 s
+```
+
+(One line in the log; these figures are an example, not a measurement.) The file being
+written is what says where the time goes: **until each picture came** is the time spent
+reading and drawing them, **until the sound came** the time spent mixing it, and
+**encoding** counts the wait for the phone's encoder. The largest one is what a quicker
+export must work on. When the pictures are drawn on another thread than the one that
+writes, the first figure is only what that thread was waited for.
+
 ## Mobile editor
 
 `apps/mobile` is the mobile editor. Its first slice
@@ -423,7 +441,8 @@ The **editor** shows, from top to bottom:
   (decision 0049: `get_thumbnail`, the desktop's thumbnail thread), read from the
   proxy once made and, before that, from the keyframe before each moment (decision
   0146). Above it, each **subtitle track** is a lane of cues, the top track first
-  (phase 9i, below), and above them each **title track** a lane of titles (phase 9l,
+  (phase 9i, below), above them each track of **overlays** a lane of small filmstrips
+  (decision 0157, below), and at the top each **title track** a lane of titles (phase 9l,
   below); under it, each **audio track** is a lane of sounds with their waveforms
   (phase 9k, below);
 - a row of **tools that follow the selection** ([decision
@@ -433,9 +452,10 @@ The **editor** shows, from top to bottom:
 
 | Selected | Tools |
 |---|---|
-| Nothing | *Split* at the playhead, *Music*, *Text*, *Subtitles*; *Blur*, *Colour* and *Look* for the main track's clip under the playhead, which they select; *Format* |
-| A clip of the main track | *Split*, *Speed*, *Sound*, *Delete* (the gap closes: `removeClips` with `closeGaps`), *Blur*, *Colour*, *Look*, *Frame*, *Background*, *Transition*, *Duplicate*, *Replace*, *Freeze frame*, *Mirror*, *Key*, *Blend*, *Steady*, without those the clip cannot take |
-| A sound | *Split*, *Sound*, *Speed*, *Delete* |
+| Nothing | *Split* at the playhead, *Music*, *Overlay*, *Text*, *Subtitles*; *Blur*, *Colour* and *Look* for the main track's clip under the playhead, which they select; *Format* |
+| A clip of the main track | *Split*, *Speed*, *Sound*, *Delete* (the gap closes: `removeClips` with `closeGaps`), *Blur*, *Colour*, *Look*, *Frame*, *Background*, *Transition*, *Duplicate*, *Replace*, *Freeze frame*, *Mirror*, *Key*, *Blend*, *Steady*, without those the clip cannot take, and *Move on top* when it is not alone on the track |
+| An overlay | *Split*, *Sound*, *Speed*, *Colour*, *Look*, *Frame*, *Key*, *Blend*, *More* (the clip's menu), *Move to the video*, *Delete*, without those it cannot take |
+| A sound | *Split*, *Sound*, *Speed*, *End with the video* (off when it does not go on after the last picture), *Delete* |
 | A title | *Words*, *Style* and *Animation*, which open the one text sheet on its words, its *Style* tab or its *Animations* tab; *Split*, *Delete* |
 | A subtitle cue | *Change the words*, *Style*, *Split*, *Delete* |
 
@@ -451,7 +471,8 @@ its middle with one finger. Around a small title they stand further apart
 (`gestures/cornerButtons.ts`), so that a finger on its middle still moves it. What moves lands on the middle of the picture, on its
 edges, or in line with the middle and the edges of the other titles and clips shown
 at that moment, when it comes less than 7 CSS pixels from them: a yellow line shows
-it and the phone clicks (`gestures/alignmentGuides.ts`); it then stays there until the
+it and the phone clicks (`$desktop/preview/alignmentGuides.ts`, which the
+computer's preview shares); it then stays there until the
 finger is 13 CSS pixels away (decision 0148). Its edges count only while
 it is upright, or a quarter turn, and one finger moves it. It also lands on quarter
 turns (within 5°) and, when resized, on its own size (within 3 %). A tap selects
@@ -625,9 +646,10 @@ under the finger (a box drawn 260 px high came out 224 px).
 timeline's right end (*Add* in the checks below) opens the photo picker for videos
 and photos, several at once, and inserts them one after the other at the main track's cut
 nearest the playhead (`InsertTimeInTrack`, then the clips, one undo step); a clip
-added alone is selected. *Music* opens the system's file picker for a sound and
-starts it at the playhead on a sound lane under the main track; so does a tap on
-*Add a sound*, the empty lane shown while the project has none. Each sound shows its
+added alone is selected. *Music* opens the *Music and sounds* sheet (below); so does a
+tap on *Add a sound*, the empty lane shown while the project has none. Its first line,
+*From my phone*, opens the system's file picker for a sound and starts it at the
+playhead on a sound lane under the main track. Each sound shows its
 **waveform** (decision 0147): `get_waveform`, the computer's (`waveforms.rs`, moved
 into `kadr-app-backend`), made once per file and kept while the app runs, drawn as
 thin bars that follow the clip's speed and direction (`editing/waveformBars.ts`).
@@ -641,8 +663,27 @@ sound follows a finger along its lane, its handles trim it, and *Split* and
 *Delete* leave the rest of its lane in place. A long press (450 ms) on a
 main-track clip turns the track into a row of blocks, one per clip; the clip
 goes where the finger lets it go (`MoveClipInTrackOrder`, its cues with it). The
-speaker just before the first clip, which slides away with it, mutes every track
-that plays sound.
+speaker just before the first clip, which slides away with it, silences the videos
+of the main track and leaves the music playing (`setTrackMuted`); in a project where
+another track is silenced, as it did to all of them before 2026-12-25, a tap turns every
+sound back on (`setAllTracksMuted`), which nothing else on the phone does. Otherwise,
+without a sound in the main track's videos there is no speaker.
+
+**Music and sounds** ([decision
+0156](decisions/0156-music-and-sound-search.md), "On the phone"): `FindSoundSheet.svelte`
+looks for music and sound effects on the internet by a genre, a mood or a noise.
+A tap on a row plays it, one at a time (`$desktop/sounds/soundListener.ts`, a `blob:`
+address, hence `media-src` in the page's security policy); the plus adds it where the
+playhead was at the tap, music ending with the video. The state is
+`state/soundFinder.svelte.ts`, the commands `sound_search_commands.rs`, and the
+search itself the crate `kadr-sounds`, the desktop's. The sentences are the
+desktop's messages (`translateDesktopText`): a word changed there changes here. Once
+an export is finished, its sheet offers the credits its sounds owe
+(`state/exportCredits.svelte.ts`).
+
+A debug build asks a server of the computer instead of the sites when
+`KADR_SOUND_SITES_PORT` names its port. The tests (`tests/found_sounds.rs`) give the
+port to `SoundSearch::on_local_server`: they never reach the internet.
 
 Checked on the API 36 emulator (2026-12-21) with real touch events through
 DevTools and taps in the system's pickers (`adb shell input tap`), on a project
@@ -682,8 +723,34 @@ moves it, between the clips around it (`trimClip`, `moveClip`; nothing else
 moves). *Split* cuts a selected title at the playhead and *Delete* leaves its
 place empty.
 The lanes and requests are pure functions (`editing/titleLanes.ts`), the
-gestures' geometry too (`gestures/pictureGestures.ts`), and the tool's state
+gestures' geometry too (`$desktop/preview/pictureGestures.ts`), and the tool's state
 (`state/titleTool.svelte.ts`) is tested with a stand-in editor.
+
+**Overlays** ([decision 0157](decisions/0157-overlays-on-the-phone.md)): *Overlay*
+opens the photo picker on videos and photos, and lays what is chosen over the main
+video from the playhead, at half its size and in the middle, one file after the other
+(`MediaPlacement::Overlay`); the first one is selected. With nothing on the main track
+yet, it says to add a video first. An overlay is an ordinary clip on a video track above
+the main one: any such track holding a video, a photo or a freeze frame is an
+**overlay lane**, under the title lanes and above the subtitles', the computer's
+included. Lanes are 36 pixels high up to three, then share the same 120 pixels, for the
+preview to keep its own.
+None of these tools puts an overlay past the end of the main video, which would go on
+over black: a file added is cut there, or comes back to end with it when less than a
+second would be left, the next ones starting again on a lane above.
+On its lane, an overlay is a small filmstrip. A tap selects it and brings the playhead
+onto it; its handles move its edges, never past the ends of its file at its speed; a
+finger on it moves it between its neighbours, with the edges that hold (decision 0148).
+On the preview, it has the box of "Placing on the preview" above. *Split* cuts it alone and
+*Delete* leaves the rest where it is, its lane going with it when it was alone there.
+Made slower, it goes to a lane above rather than run into the next one; its copy goes
+after it, or with it, moved a little, where the main video ends; *Reset* gives it back
+half its size, and the picture sheet has no *Background* for it.
+*Move on top*, on a clip of the main track, lays it over the others, which close up with
+the subtitles as when it is deleted, and says so when subtitles went; *Move to the
+video* puts an overlay back at the cut nearest the playhead, filling the picture. Each is
+one undo step (`kadr_app_backend::editing::overlays`). The lanes and the requests are
+pure functions (`editing/overlayLanes.ts`).
 
 **The text sheet** (`TextSheet.svelte`) holds everything about a title: its words in a
 field that stays on top, above the keyboard too, then six tabs. *Templates*, *Effects*
@@ -695,7 +762,7 @@ screen, so the title can still be moved on the preview, and pulling its top make
 taller ("Sheets and the preview" above). Typing and the *Style* sliders are shown as
 trials (`tryWords`, `tryOut`); the words are one undo step once typed. The tiles'
 pictures come from `get_text_tiles` (`text_commands.rs`); one player asks for them
-(`titles/tilePlayer.ts`): only tiles on screen, at most 12 pictures a second, one
+(the desktop's `titles/tilePlayer.ts`): only tiles on screen, at most 12 pictures a second, one
 request at a time, each cycle kept in bounded memory, nothing while the preview plays.
 
 Checked on the API 36 emulator (2026-12-21, before the text sheet replaced the
@@ -722,7 +789,7 @@ selected (the cut after it, or its start for the last clip, with *Start* and
 *End* to switch), opens a sheet for one edge. Since decision
 [0154](decisions/0154-many-transitions-and-borrowed-pictures.md), it shows
 every style in six tabs, as tiles moving the cut's own two pictures
-(`lib/transitions/`: the drawings by style, one shared clock), then the
+(the desktop's `lib/transitions/`: the drawings by style, one shared clock), then the
 duration and the direction, and *Apply to every cut*. The duration goes from
 0.1 s to the longest one with real pictures, 1.5 s at most
 (`editing/transitionDurations.ts`). A cut's transition is the entry of the
@@ -749,9 +816,19 @@ per group, which the tools *Colour*, *Look*, *Frame*, *Background*, *Key*, *Blen
 and *Steady* each open on their own tab. *Colour*: exposure, contrast, saturation
 and temperature, the rest under *Advanced*, each slider shown on the preview while
 it moves and one undo step when the finger leaves it (`setClipColor`), and *Reset
-the colour*. *Look*: the system's file picker (`pickFile`, any file) copies a
-`.cube` file into the app's `Looks` folder (`pick_look_file`, which refuses a file
-that is not one) and gives it to the clip (`choose_clip_lut_file`), with its strength and *Remove*. *Frame*: mirror
+the colour*. *Look* ([decision 0158](decisions/0158-ready-looks.md)):
+the clip's own frame with each of Kadr's twelve looks, four tiles a row
+(`LookTiles.svelte`, `get_look_tiles`), *None* first; a tap gives the look
+(`choose_ready_look`, which writes its file into the app's `Looks` folder), and its
+strength stays at the sheet's bottom while the tiles scroll. *Import a .cube file*
+opens the system's file picker (`pickFile`, any file), copies the file into `Looks`
+(`pick_look_file`, which refuses a file that is not a look) and gives it to the clip
+(`choose_clip_lut_file`). *Reset the colour* leaves the look. In *Colour*, *Look* and
+*Background*, *Apply to every clip of the video* beside the title makes the other clips
+of the main video the same for that part (`copySettingsToClips`, one undo step); it is
+not there for a lone clip nor for one laid over the video. The notice that follows has
+its own *Undo* for six seconds (`editorSession.sayWithUndo`), above the open sheet;
+when every clip was the same already it says so, without one. *Frame*: mirror
 either way, a quarter turn, reset, and *Crop on the picture*, where a handle
 in the middle of each edge of the picture on the preview crops that side
 (`setClipCrop`). *Background*: none, a blurred copy and its strength, or a
@@ -1038,6 +1115,7 @@ the app's local data folder on a computer (or `KADR_MOBILE_APP_FOLDER`):
 | `Media/` | The videos they show: copies of the videos picked on the phone, or videos put there by hand (`adb push`) |
 | `Exports/<name>.mp4`, `<name>.mp3` | The exports (`<name> (2).mp4` when the name is taken), until they are moved into the gallery (Android 10 and later) |
 | `Proxies/` | The videos' proxies (decision 0046), at most 2 GB, the open project's aside |
+| `Overviews/` | The timeline's thumbnails and waveforms, made once (decision 0077), at most 100 MB |
 | `SpeechModels/` | The automatic subtitles' models, downloaded only once the user agreed (60 to 574 MB each) |
 | `Movies/` | The trial's videos, measurement requests and reports ("Tauri app (trial)" below) |
 

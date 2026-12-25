@@ -12,6 +12,7 @@
 //! analysed.
 
 mod correction;
+mod frame_motions;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,12 +26,12 @@ use kadr_core::project::Project;
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_media::{MediaBackend, MediaError};
-use kadr_vision::camera_motion::CameraMotionEstimator;
 use kadr_vision::camera_path::CameraPose;
 use kadr_vision::{Point, shrink_factor_for_tracking};
 
+use self::frame_motions::{AnalysisThreads, MotionSource, measure_frame_motions};
 use crate::clip_geometry::clip_source_range_shown;
-use crate::frame_reading::{FrameReader, FrameReadingError};
+use crate::frame_reading::FrameReadingError;
 use crate::region_tracking::{TrackingCancellation, TrackingProgress, source_range_shown};
 
 pub use correction::{
@@ -233,8 +234,10 @@ impl CameraPathReport {
 
 /// Measures the camera's path through the requested part of the video.
 ///
-/// `on_progress` is called after every frame; `cancellation` is checked before
-/// every frame. The video is opened on the calling thread.
+/// `on_progress` is called after every frame, on the calling thread;
+/// `cancellation` is checked before every frame. The video is read on another
+/// thread and its frames are prepared on a few more (`frame_motions.rs`), which
+/// have all ended when this returns.
 ///
 /// # Errors
 ///
@@ -252,14 +255,6 @@ pub fn analyse_camera_path(
         x: picture_size.width_in_pixels as f32 / 2.0,
         y: picture_size.height_in_pixels as f32 / 2.0,
     };
-    let mut reader = FrameReader::open(
-        backend,
-        &request.video_path,
-        request.frame_rate,
-        picture_size,
-        shrink_factor,
-    )?;
-    let mut estimator = CameraMotionEstimator::new();
     let mut progress = TrackingProgress {
         analysed_frame_count: 0,
         total_frame_count: request.frame_count(),
@@ -268,40 +263,42 @@ pub fn analyse_camera_path(
     let mut camera_path = Vec::with_capacity(progress.total_frame_count as usize);
     let mut unmeasured_frame_count = 0;
 
-    for frame_index in first_frame..=last_frame {
-        if cancellation.is_cancelled() {
-            return Err(StabilizationError::Cancelled);
-        }
-        let image = reader.grey_frame(frame_index)?;
-        let motion = estimator
-            .push_frame(image)
-            .map_err(|_| StabilizationError::VideoSizeChanged)?;
-        let mut motion_was_measured = false;
-        if let Some(motion) = motion {
-            let moved = pose.followed_by(&motion.in_full_size_image(shrink_factor), picture_center);
-            // A path that has drifted very far starts again: nothing is lost,
-            // since each stretch between two breaks is smoothed on its own.
-            if has_drifted_too_far(&moved) {
-                pose = CameraPose::IDENTITY;
-            } else {
-                pose = moved;
-                motion_was_measured = true;
+    let source = MotionSource {
+        backend,
+        request,
+        shrink_factor,
+    };
+    measure_frame_motions(
+        source,
+        first_frame..=last_frame,
+        AnalysisThreads::for_this_processor(),
+        cancellation,
+        &mut |frame_index, motion| {
+            let mut motion_was_measured = false;
+            if let Some(motion) = motion {
+                let moved =
+                    pose.followed_by(&motion.in_full_size_image(shrink_factor), picture_center);
+                // A path that has drifted very far starts again: nothing is lost,
+                // since each stretch between two breaks is smoothed on its own.
+                if has_drifted_too_far(&moved) {
+                    pose = CameraPose::IDENTITY;
+                } else {
+                    pose = moved;
+                    motion_was_measured = true;
+                }
             }
-        }
-        if !motion_was_measured && frame_index != first_frame {
-            unmeasured_frame_count += 1;
-        }
-        camera_path.push(CameraPathSample {
-            source_time: request.frame_rate.timestamp_of_frame(frame_index),
-            shift_x_in_pixels: rounded_to(pose.shift_x_in_pixels, SHIFT_ROUNDING_IN_PIXELS),
-            shift_y_in_pixels: rounded_to(pose.shift_y_in_pixels, SHIFT_ROUNDING_IN_PIXELS),
-            rotation_in_degrees: rounded_to(pose.rotation_in_degrees, ROTATION_ROUNDING_IN_DEGREES),
-            scale_factor: rounded_to(pose.scale_factor, SCALE_ROUNDING),
-            motion_was_measured,
-        });
-        progress.analysed_frame_count += 1;
-        on_progress(progress);
-    }
+            if !motion_was_measured && frame_index != first_frame {
+                unmeasured_frame_count += 1;
+            }
+            camera_path.push(path_sample(
+                request.frame_rate.timestamp_of_frame(frame_index),
+                &pose,
+                motion_was_measured,
+            ));
+            progress.analysed_frame_count += 1;
+            on_progress(progress);
+        },
+    )?;
 
     Ok(CameraPathReport {
         camera_path: camera_path.into(),
@@ -309,6 +306,22 @@ pub fn analyse_camera_path(
         unmeasured_frame_count,
         shrink_factor,
     })
+}
+
+/// The sample stored for the frame starting at `source_time`, seen from `pose`.
+fn path_sample(
+    source_time: Timestamp,
+    pose: &CameraPose,
+    motion_was_measured: bool,
+) -> CameraPathSample {
+    CameraPathSample {
+        source_time,
+        shift_x_in_pixels: rounded_to(pose.shift_x_in_pixels, SHIFT_ROUNDING_IN_PIXELS),
+        shift_y_in_pixels: rounded_to(pose.shift_y_in_pixels, SHIFT_ROUNDING_IN_PIXELS),
+        rotation_in_degrees: rounded_to(pose.rotation_in_degrees, ROTATION_ROUNDING_IN_DEGREES),
+        scale_factor: rounded_to(pose.scale_factor, SCALE_ROUNDING),
+        motion_was_measured,
+    }
 }
 
 /// Whether `pose` is too far from the path's start to be stored precisely.

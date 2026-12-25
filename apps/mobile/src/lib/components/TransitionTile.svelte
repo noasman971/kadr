@@ -8,8 +8,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
 
-  import type { TileClock, LoopMoment } from "../transitions/tileClock";
-  import { drawTransition, stillProgressOf, type TilePair, type TileStyle } from "../transitions/transitionDrawing";
+  import type { TileClock, LoopMoment } from "$desktop/transitions/tileClock";
+  import {
+    drawTransition,
+    stillProgressOf,
+    type TilePair,
+    type TileStyle,
+  } from "$desktop/transitions/transitionDrawing";
 
   interface Props {
     style: TileStyle;

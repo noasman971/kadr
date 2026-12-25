@@ -12,6 +12,16 @@
 
   import type { ClipEdgeName, TransitionDirection, TransitionKind } from "$desktop/api/types";
   import type { MessageKey } from "$desktop/i18n/messages.en";
+  import { framesAtEdge, type FrameOfFile } from "$desktop/transitions/cutFrames";
+  import { TileClock } from "$desktop/transitions/tileClock";
+  import {
+    NO_PICTURE,
+    WAITING_ARRIVING,
+    WAITING_LEAVING,
+    plainTilePicture,
+    tilePictureOf,
+  } from "$desktop/transitions/tilePictures";
+  import type { TilePair, TilePicture, TileStyle } from "$desktop/transitions/transitionDrawing";
   import {
     TRANSITION_CATEGORIES,
     categoryOf,
@@ -30,17 +40,7 @@
   import { nearestStepTo, secondsShown } from "../editing/transitionDurations";
   import { translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
-  import { framesAtEdge, type FrameOfFile } from "../transitions/cutFrames";
-  import { TileClock } from "../transitions/tileClock";
   import { tileNameOf } from "../transitions/tileNames";
-  import {
-    NO_PICTURE,
-    WAITING_ARRIVING,
-    WAITING_LEAVING,
-    plainTilePicture,
-    tilePictureOf,
-  } from "../transitions/tilePictures";
-  import type { TilePair, TilePicture, TileStyle } from "../transitions/transitionDrawing";
 
   const tool = editorSession.transition;
   const transition = $derived(tool.transition);

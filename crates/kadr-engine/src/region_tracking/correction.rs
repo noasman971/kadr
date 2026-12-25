@@ -15,7 +15,7 @@
 //! stays as it was.
 
 use kadr_core::effect::{
-    EffectKind, PixelRegion, RegionSampleOrigin, TrackedBlur, TrackingConfidence,
+    EffectKind, PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur, TrackingConfidence,
 };
 use kadr_core::error::EditError;
 use kadr_core::ids::{ClipId, EffectId};
@@ -139,7 +139,7 @@ pub fn corrected_tracked_blur(
     // The box the user corrected from is now followed: a box placed by hand
     // on that frame would keep pinning the old place (decision record 0130).
     TrackedBlur {
-        region_samples,
+        region_samples: region_samples.into(),
         ..blur.without_hand_placed_box_on_frame_of(request.selection_time, frame_rate)
     }
 }
@@ -157,9 +157,9 @@ fn merged_frame(
     if new_frame.origin != RegionSampleOrigin::Tracker {
         return *new_frame;
     }
-    if let Some(anchor) = blur.region_samples.iter().find(|sample| {
-        sample.origin != RegionSampleOrigin::Tracker && sample.source_time == new_frame.source_time
-    }) {
+    if let Some(anchor) = sample_at(blur, new_frame.source_time)
+        .filter(|sample| sample.origin != RegionSampleOrigin::Tracker)
+    {
         return TrackedFrame {
             source_time: anchor.source_time,
             region: anchor.region,
@@ -204,11 +204,21 @@ fn old_answer_at(
     if source_time < first.source_time || last.source_time < source_time {
         return None;
     }
-    blur.region_samples
-        .iter()
-        .find(|sample| sample.source_time == source_time)
+    sample_at(blur, source_time)
         .map(|sample| (sample.region, sample.confidence))
         .or_else(|| blur.region_at(source_time))
+}
+
+/// The sample of `blur` at exactly `source_time`, if there is one. The samples are
+/// in strictly increasing time order (a rule of `validation.rs`), and a merge
+/// asks for one per frame: over ten minutes, looking at every sample each time
+/// adds up.
+fn sample_at(blur: &TrackedBlur, source_time: Timestamp) -> Option<&RegionSample> {
+    let samples = &blur.region_samples;
+    let index = samples
+        .binary_search_by_key(&source_time, |sample| sample.source_time)
+        .ok()?;
+    samples.get(index)
 }
 
 /// The frames of the nearest anchors (selection or corrections) strictly
@@ -249,7 +259,6 @@ fn unsureness(confidence: TrackingConfidence) -> u8 {
 mod tests {
     use std::path::PathBuf;
 
-    use kadr_core::effect::RegionSample;
     use kadr_core::media_asset::PictureSize;
 
     use super::*;
@@ -314,7 +323,8 @@ mod tests {
                     TrackingConfidence::Lost,
                     RegionSampleOrigin::Tracker,
                 ),
-            ],
+            ]
+            .into(),
             ..TrackedBlur::with_default_style()
         }
     }
@@ -361,6 +371,22 @@ mod tests {
             frames,
             shrink_factor: 1,
         }
+    }
+
+    #[test]
+    fn a_sample_is_found_at_its_exact_time_only() {
+        let blur = blur_lost_after_frame_40();
+        for sample in blur.region_samples.iter() {
+            assert_eq!(sample_at(&blur, sample.source_time), Some(sample));
+        }
+        for frame_index in [5, 42, 91] {
+            let time = FRAME_RATE.timestamp_of_frame(frame_index);
+            assert_eq!(sample_at(&blur, time), None);
+        }
+        assert_eq!(
+            sample_at(&TrackedBlur::with_default_style(), Timestamp::ZERO),
+            None
+        );
     }
 
     #[test]
@@ -466,7 +492,7 @@ mod tests {
         // Analysed up to frame 40 only: a transition set later shows the clip
         // on to frame 90, where the blur holds frame 40's region, "confident".
         let mut blur = blur_lost_after_frame_40();
-        blur.region_samples.truncate(3);
+        blur.region_samples = blur.region_samples[..3].into();
         let request = correction_request(10, 60, 91);
         // The new analysis is only uncertain past frame 40, yet it is the
         // only one that looked at those frames.
@@ -499,12 +525,13 @@ mod tests {
     #[test]
     fn anchors_are_found_on_each_side() {
         let mut blur = blur_lost_after_frame_40();
-        blur.region_samples.push(sample(
+        let correction = sample(
             95,
             150.0,
             TrackingConfidence::Confident,
             RegionSampleOrigin::ManualCorrection,
-        ));
+        );
+        blur.region_samples = [&blur.region_samples[..], &[correction]].concat().into();
         assert_eq!(anchors_around(&blur, FRAME_RATE, 60), (Some(10), Some(95)));
         assert_eq!(anchors_around(&blur, FRAME_RATE, 10), (None, Some(95)));
         assert_eq!(anchors_around(&blur, FRAME_RATE, 5), (None, Some(10)));
