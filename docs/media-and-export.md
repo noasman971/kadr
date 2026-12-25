@@ -46,7 +46,9 @@ Requests in increasing order (export, playback) never jump. Still images decode 
 
 A jump that lands after *t* is made again from earlier: FFmpeg goes by the time frames
 are decoded at, so just before a keyframe it lands on that keyframe, and MPEG-TS files do
-not jump to keyframes at all.
+not jump to keyframes at all. AVI files refuse to jump before their first keyframe: they
+are then read from it. Frames that come without a time (the last ones of AVI and MPEG-PS
+files) follow the one before them.
 
 What the FFmpeg backend does for speed, without changing any frame or sample (decision
 record [0078](decisions/0078-reading-and-writing-files-faster.md)):
@@ -55,13 +57,16 @@ record [0078](decisions/0078-reading-and-writing-files-faster.md)):
   of its streams; what was found about MP4 and MOV streams is kept (`known_files.rs`), and
   the next opening only reads the header. No file is kept open.
 - **Stepping back** in the preview jumps once, then keeps the frames decoded on the way,
-  192 MB of them at most (`passed_frames.rs`): the next steps back need no jump. The next
-  jump gives them back.
+  192 MB of them at most for all the videos open (`passed_frames.rs`): the next steps back
+  need no jump. They are let go at the next jump, or once the preview plays on past where
+  it was. The memory is the decoder's, given back when the video is closed. A source told
+  that nobody steps back in it (`expect_no_step_back`: thumbnails, reversed clips) keeps
+  none.
 - **`quick_frame_near`** decodes the keyframe before *t* alone. Exports, analyses and the
   computer's thumbnails never ask for it.
 - **Large pictures are made smaller first** for the preview: a 4K picture is averaged down
   to its proxy's size, then converted. The preview of a 4K video without its proxy yet is
-  as sharp as with it.
+  as sharp as with it. With proxies turned off, it is read whole.
 
 ## HDR videos
 

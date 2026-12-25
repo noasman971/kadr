@@ -34,8 +34,13 @@ same moment.
    forwards. It is now 200 ms in a proxy, whose keyframes are 5 frames apart, and in an
    original the longest distance seen between two of its keyframes, half a second at
    least: further, a keyframe is on the way.
-3. **A jump that lands late is made again from earlier**, by 0.6, 3, 12 then 60 seconds.
+3. **A jump that lands late is made again from earlier**, by 0.6, 3, 12 then 60 seconds,
+   as far as a little before the stream's start, where its first frames are decoded.
    MPEG-TS files, which FFmpeg cannot enter at keyframes, now give the right frame too.
+   A file that refuses to jump that far back (AVI) is read from its first keyframe: a
+   refused jump is an error only when it is the first one. The file's first frame is
+   never late, even when it starts after zero, as in an AVI file whose frames are out
+   of order.
 4. **What a file holds is remembered** (`ffmpeg/known_files.rs`): the stream's place, time
    unit, start, codec parameters, rate and rotation, for the last 128 streams opened,
    under the file's path, length and date. The next opening reads the header alone. Only
@@ -47,12 +52,19 @@ same moment.
    start no thread (`ffmpeg/sound_filters.rs`).
 6. **Stepping back keeps the frames passed** (`ffmpeg/passed_frames.rs`): after a first
    step back of two seconds at most, those decoded on the way to it, and shows the next
-   ones at once. 192 MB at most (15 frames of 4K, 60 of 1080p), as the decoder gave them;
-   the next jump gives them back, as closing does. They are not kept while playing: that
-   would hold this memory all the time, for a step back that may never come.
+   ones at once. 192 MB at most (15 frames of 4K, 60 of 1080p), as the decoder gave them,
+   shared equally between the videos stepped back in together. They are let go at the next
+   jump, and as soon as the reading goes on more than 0.2 seconds past where it was before
+   the step back: playing from there keeps none. That memory belongs to FFmpeg's decoder,
+   which uses it again for its next frames: **the system only gets it back when the video
+   is closed**, which the preview does once the playhead has left the clip. Thumbnails,
+   which a timeline asks for from right to left, and clips played backwards, which are
+   read in windows, say that nobody steps back in them (`expect_no_step_back`).
 7. **The preview of a large original is made smaller first**: pictures of more pixels than
    Full HD are averaged down to the size asked for (that of the proxy) straight from the
    decoder's memory, then converted. That is what a phone does (decision record 0073).
+   Once the user turns proxies off, all the pixels are asked for: that setting shows the
+   originals, as decision record 0055 says.
 8. **`quick_frame_near` decodes one keyframe** and nothing else. The computer's thumbnails
    still ask for the exact frame; the preview may use it under a moving playhead.
 9. **A proxy is made by three threads**, with queues of 2 decoded and 4 shrunk pictures.
@@ -100,13 +112,29 @@ reading in order shows; the old code showed the keyframe after it for two of the
 HEVC one. Moves forwards in an original gained nothing clear: a keyframe every two
 seconds, as these videos have, is as far as the old limit.
 
+What it costs in memory, for a program that does nothing else:
+
+| What | Before | After |
+|---|---|---|
+| The timeline's thumbnails of 1, 2, 3 and 4 1080p videos | 133, 244, 355 and 465 MB | 129, 227, 326 and 425 MB |
+| A 1080p video played, stepped back in once, then played on | 128 to 133 MB throughout | 138, 243, then 264 MB until it is closed |
+| The same in 4K | 426 to 434 MB throughout | 426, 592, then 597 MB until it is closed |
+
 ## Consequences
 
-- The preview of a video larger than Full HD without its proxy yet is as sharp as with it,
-  no more. Exports, analyses and Claude's pictures are read whole.
+- The preview of a video larger than Full HD without its proxy (not made yet, stopped or
+  failed) is as sharp as with it, no more. Turning proxies off shows every pixel, at the
+  old speed. Exports, analyses and Claude's pictures are read whole.
 - A jump that landed late no longer does. An export of a clip that starts just before a
   keyframe therefore shows the frame before it first, as it should: it may differ there
-  from an export of an older Kadr.
+  from an export of an older Kadr. Checked in MP4 (B-frames, open groups of pictures,
+  fragments, edit lists), MKV, FLV, WMV, AVI, MPEG-TS and MPEG-PS files. One limit
+  remains: a jump still late from a minute earlier is left there, in a file with more than
+  a minute between two keyframes.
+- The last frames of AVI and MPEG-PS files come out of the decoder without a time. Kadr
+  took them for the first ones: once such a file had been read to its end, every moment
+  showed its last frame. They now follow the frames before them, so the end of an export
+  of such a file no longer skips to the last frame.
 - A file changed without changing its length or its date would be read with the
   parameters of the one before. Kadr's proxies already rely on the same rule (decision
   record 0055).
