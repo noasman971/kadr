@@ -138,16 +138,49 @@ pub(crate) fn shrink_stored_plane(
     target_size: (u32, u32),
 ) -> Vec<u8> {
     let row_length = source_size.0 as usize;
+    let row = |row: usize| {
+        let row_start = row * row_step;
+        &bytes[row_start..row_start + row_length]
+    };
+    if source_size == (target_size.0 * 2, target_size.1 * 2) && row_length > 0 {
+        return halve_rows(row, target_size);
+    }
     shrink_rows(
         source_size,
         target_size,
         1,
         || (),
-        |(), row, add_samples| {
-            let row_start = row * row_step;
-            add_samples(&bytes[row_start..row_start + row_length]);
-        },
+        |(), index, add_samples| add_samples(row(index)),
     )
+}
+
+/// What [`shrink_rows`] gives for a plane of bytes twice as wide and as high as its
+/// target, as a 4K picture is for its proxy's size: the average of each 2 × 2 block,
+/// rounded to the nearest value. Knowing the ratio, sums of 16 bits are enough, and the
+/// processor makes many at once.
+#[cfg(feature = "ffmpeg")]
+fn halve_rows<'plane>(
+    source_row: impl Fn(usize) -> &'plane [u8] + Sync,
+    (target_width, target_height): (u32, u32),
+) -> Vec<u8> {
+    let target_row_length = target_width as usize;
+    let mut target = vec![0; target_row_length * target_height as usize];
+    target
+        .par_chunks_exact_mut(target_row_length)
+        .enumerate()
+        .for_each(|(index, target_row)| {
+            let (upper_pairs, _) = source_row(index * 2).as_chunks::<2>();
+            let (lower_pairs, _) = source_row(index * 2 + 1).as_chunks::<2>();
+            let blocks = upper_pairs.iter().zip(lower_pairs);
+            for (sample, (upper, lower)) in target_row.iter_mut().zip(blocks) {
+                let total = [upper[0], upper[1], lower[0], lower[1]]
+                    .into_iter()
+                    .map(u16::from)
+                    .sum::<u16>();
+                *sample = ((total + 2) / 4) as u8;
+            }
+        });
+    target
 }
 
 /// Like [`shrink_plane`] for a plane of one channel whose rows are not numbers
@@ -508,6 +541,43 @@ mod tests {
             2,
         );
         assert_eq!(shrunk, vec![128; 4 * 2]);
+    }
+
+    #[cfg(feature = "ffmpeg")]
+    #[test]
+    fn a_plane_halved_where_its_decoder_left_it_is_the_same_as_any_other() {
+        // Rows further apart than they are long, with the largest values among them.
+        let (width, height, row_step) = (134_u32, 78_u32, 160_usize);
+        let bytes: Vec<u8> = (0..row_step * height as usize)
+            .map(|index| match index * index % 97 {
+                0..12 => 255,
+                12..20 => 0,
+                other => (other * 5 + index / 7) as u8,
+            })
+            .collect();
+        let samples: Vec<u8> = bytes
+            .chunks(row_step)
+            .flat_map(|row| row[..width as usize].to_vec())
+            .collect();
+        let plane = PlaneSamples {
+            samples: &samples,
+            width,
+            height,
+            channel_count: 1,
+        };
+        // Exactly half, then sizes the quick way must leave alone.
+        for (target_width, target_height) in [(67, 39), (67, 38), (66, 39), (134, 39), (40, 20)] {
+            assert_eq!(
+                shrink_stored_plane(
+                    &bytes,
+                    row_step,
+                    (width, height),
+                    (target_width, target_height)
+                ),
+                shrink_plane(&plane, target_width, target_height),
+                "{target_width} x {target_height}"
+            );
+        }
     }
 
     #[test]

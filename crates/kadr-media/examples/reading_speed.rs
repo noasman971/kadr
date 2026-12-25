@@ -59,6 +59,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let video =
         video.ok_or("usage: reading_speed <video> [--proxy | --preview LONGER_SIDE] [--sound]")?;
+    // As the preview reads: a pool of every processor ends with the slowest of them
+    // (decision record 0131).
+    let _parallel_loops_on_this_thread = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .use_current_thread()
+        .build_global();
     let backend = FfmpegBackend::new()?;
     if reads_sound {
         measure_sound(&backend, &video)
