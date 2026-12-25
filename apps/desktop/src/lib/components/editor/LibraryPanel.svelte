@@ -1,13 +1,11 @@
 <!--
   The media library (docs/ux.md, "Import media"): imported files, files being
   read, files that could not be read, and the drop zone of an empty project.
-  Its other tabs hold the titles, the sounds found on the internet and the
-  transitions.
+  Its other tabs hold the sounds found on the internet, the texts and the
+  transitions, each in a component of its own.
 -->
 <script lang="ts">
-  import { open } from "@tauri-apps/plugin-dialog";
-
-  import type { MediaView, ProjectView, TitleStyle } from "../../api/types";
+  import type { MediaView, ProjectView } from "../../api/types";
   import type { MessageKey } from "../../i18n/messages.en";
   import { t } from "../../i18n/i18n.svelte";
   import { editor } from "../../state/editor.svelte";
@@ -16,11 +14,10 @@
   import type { IconName } from "../../ui/icons";
   import IconButton from "../../ui/IconButton.svelte";
   import KeyCap from "../../ui/KeyCap.svelte";
-  import AutomaticSubtitlesDialog from "./AutomaticSubtitlesDialog.svelte";
   import MediaTile from "./MediaTile.svelte";
   import SoundsTab from "./SoundsTab.svelte";
+  import TextTab from "./TextTab.svelte";
   import TransitionsTab from "./TransitionsTab.svelte";
-  import { SUBTITLE_FILE_EXTENSIONS } from "../../subtitles/subtitleSettings";
 
   interface Props {
     view: ProjectView;
@@ -40,13 +37,6 @@
   ];
 
   let activeTab = $state<LibraryTab>("media");
-  let isTranscriptionDialogOpen = $state(false);
-
-  const TITLE_STYLES: Array<{ style: TitleStyle; label: MessageKey; sample: MessageKey }> = [
-    { style: "title", label: "title.style.title", sample: "title.titleText" },
-    { style: "subtitle", label: "title.style.subtitle", sample: "title.subtitleText" },
-    { style: "bigWord", label: "title.style.bigWord", sample: "title.bigWordText" },
-  ];
   let searchQuery = $state("");
 
   const visibleMedia = $derived(
@@ -55,20 +45,6 @@
   const isEmpty = $derived(
     view.media.length === 0 && editor.pendingImports.length === 0 && editor.importFailures.length === 0,
   );
-
-  /** Asks for `.srt` files; each becomes a subtitle track. */
-  async function importSubtitles(): Promise<void> {
-    const selection = await open({
-      title: t("dialog.importSubtitles"),
-      multiple: true,
-      directory: false,
-      filters: [{ name: t("dialog.subtitleFiles"), extensions: SUBTITLE_FILE_EXTENSIONS }],
-    });
-    const filePaths = Array.isArray(selection) ? selection : typeof selection === "string" ? [selection] : [];
-    for (const filePath of filePaths) {
-      await editor.importSubtitleFile(filePath);
-    }
-  }
 
   async function addAtEnd(media: MediaView): Promise<void> {
     const createdClipIds = await editor.edit({ type: "addMediaAtEnd", mediaId: media.id });
@@ -95,30 +71,13 @@
 
   {#if activeTab === "sounds"}
     <SoundsTab {onImport} />
+  {:else if activeTab === "text"}
+    <TextTab />
   {:else if activeTab === "transitions"}
     <TransitionsTab />
   {/if}
-  <div class="body" hidden={activeTab === "sounds" || activeTab === "transitions"}>
-    {#if activeTab === "text"}
-      <p class="hint">{t("title.styles")}</p>
-      <div class="title-styles">
-        {#each TITLE_STYLES as style (style.style)}
-          <button type="button" class="title-style {style.style}" onclick={() => void editor.addTitle(style.style)}>
-            <span class="title-sample">{t(style.sample)}</span>
-            <span class="title-name"><Icon name="plus" size={12} />{t(style.label)}</span>
-          </button>
-        {/each}
-      </div>
-      <h3 class="group-title"><Icon name="captions" size={14} />{t("subtitles.title")}</h3>
-      <p class="hint">{t("subtitles.libraryHint")}</p>
-      <div class="subtitle-actions">
-        <Button onclick={() => void importSubtitles()}><Icon name="filePlus" />{t("subtitles.import")}</Button>
-        <Button onclick={() => void editor.addSubtitleCue(null)}><Icon name="plus" />{t("subtitles.addCue")}</Button>
-        <Button onclick={() => (isTranscriptionDialogOpen = true)}>
-          <Icon name="captions" />{t("subtitles.transcribe")}
-        </Button>
-      </div>
-    {:else if isEmpty}
+  <div class="body" hidden={activeTab !== "media"}>
+    {#if isEmpty}
       <div class="dropzone">
         <span class="dropzone-icon"><Icon name="upload" size={32} /></span>
         <strong>{t("library.drop.title")}</strong>
@@ -167,10 +126,6 @@
     {/if}
   </div>
 </aside>
-
-{#if isTranscriptionDialogOpen}
-  <AutomaticSubtitlesDialog onClose={() => (isTranscriptionDialogOpen = false)} />
-{/if}
 
 <style>
   .library {
@@ -305,66 +260,6 @@
     to {
       transform: rotate(360deg);
     }
-  }
-  .group-title {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    margin: var(--space-4) 0 0;
-    font-size: var(--font-size-md);
-    font-weight: var(--font-weight-semibold);
-  }
-  .subtitle-actions {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-  .title-styles {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-  .title-style {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: var(--space-3);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    background: var(--color-bg-inset);
-    color: var(--color-text);
-    text-align: left;
-    cursor: pointer;
-  }
-  .title-style:hover {
-    border-color: var(--color-accent);
-  }
-  .title-sample {
-    min-height: 44px;
-    display: grid;
-    place-items: center;
-    border-radius: var(--radius-sm);
-    background: #000000;
-    color: #ffffff;
-    font-weight: var(--font-weight-semibold);
-  }
-  .title-style.title .title-sample {
-    font-size: var(--font-size-lg);
-  }
-  .title-style.subtitle .title-sample {
-    place-items: end center;
-    padding-bottom: 4px;
-    font-size: var(--font-size-xs);
-  }
-  .title-style.bigWord .title-sample {
-    font-size: 26px;
-  }
-  .title-name {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--font-size-sm);
-    color: var(--color-text-secondary);
   }
   .hint {
     margin: 0;

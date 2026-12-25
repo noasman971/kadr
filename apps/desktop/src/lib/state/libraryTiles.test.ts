@@ -164,3 +164,46 @@ describe("the cut shown", () => {
     expect(libraryTiles.canApplyToEveryCut).toBe(true);
   });
 });
+
+describe("a text tile", () => {
+  it("adds a text at the playhead, selected, its field ready to type", async () => {
+    editor.seek(5 * SECOND);
+    answerWith(project({}, OPENING, 2), [9]);
+    await libraryTiles.chooseText({ kind: "template", id: "bold_caption" });
+    expect(requests()).toEqual([
+      { type: "addTextTemplate", startTicks: 5 * SECOND, text: expect.any(String), templateId: "bold_caption" },
+    ]);
+    expect(editor.selectedClipIds).toEqual([9]);
+    expect(editor.clipToFocusForText).toBe(9);
+  });
+
+  it("gives its look to the selected title, whose words and selection stay", async () => {
+    editor.selectedClipIds = [9];
+    answerWith(project({}, OPENING, 2));
+    await libraryTiles.chooseText({ kind: "template", id: "impact" });
+    await libraryTiles.chooseText({ kind: "effect", id: "Neon" });
+    expect(requests()).toEqual([
+      { type: "applyTextTemplate", clipId: 9, templateId: "impact" },
+      { type: "applyTextEffect", clipId: 9, effectId: "Neon" },
+    ]);
+    expect(editor.selectedClipIds).toEqual([9]);
+    // Trying looks one after the other must not take the focus away from the tiles.
+    expect(editor.clipToFocusForText).toBeNull();
+  });
+
+  it("adds one with a video selected, or several titles", async () => {
+    answerWith(project({}, OPENING, 2), [9]);
+    editor.selectedClipIds = [2];
+    await libraryTiles.chooseText({ kind: "effect", id: "Neon" });
+    editor.selectedClipIds = [9, 2];
+    await libraryTiles.chooseText({ kind: "effect", id: "Neon" });
+    expect(requests().map((request) => request.type)).toEqual(["addTextEffect", "addTextEffect"]);
+  });
+
+  it("selects nothing when the back end refuses", async () => {
+    backend.applyEdit.mockRejectedValue({ code: "editRefused", details: "", fileName: null });
+    await libraryTiles.chooseText({ kind: "template", id: "impact" });
+    expect(editor.selectedClipIds).toEqual([]);
+    expect(editor.clipToFocusForText).toBeNull();
+  });
+});

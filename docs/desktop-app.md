@@ -446,6 +446,14 @@ for each opening) changes the format:
 
 ![The inspector of a video clip](screenshots/desktop-inspector.jpg)
 
+**The library's Text tab** (`TextTab.svelte`, decision record 0155, "Addition of
+2026-12-25") shows the templates and the built-in looks in a `TileGrid` of `TextTile`s.
+`libraryTiles.chooseText` sends `addTextTemplate` or `addTextEffect` without a selected
+title, `applyTextTemplate` or `applyTextEffect` with one. `titles/textTiles.ts` holds the
+tab's one `TilePlayer`, which the phone uses too: it asks `get_text_tiles` for the tiles
+on the screen and keeps their cycles. When the selected title's words change, the tiles
+off the screen that said the older ones are forgotten (`forgetHidden`).
+
 ![Titles from the Text tab](screenshots/desktop-titles.jpg)
 
 ## Transitions
@@ -549,7 +557,7 @@ Decision record 0056; the model and the drawing are in [subtitles.md](subtitles.
   `endTicks`; undo label `editSubtitle`, or `moveSubtitle` for times only) and
   `setSubtitleStyle` (`editing/subtitles.rs`). Colour inputs have no opacity: a new
   colour keeps the current one's (`withHexAlpha`), so a half-transparent box stays so.
-- **Adding**: *Add a subtitle at the playhead* (the Text tab and the timeline's
+- **Adding**: *Add a subtitle* (the Text tab) or *Add a subtitle at the playhead* (the timeline's
   toolbar) sends `addSubtitleCue`: on the top subtitle track (a new *Subtitles* track
   if there is none), two seconds, less if the next cue starts sooner; refused when
   less than 0.2 s is free. The inspector then focuses its words.
