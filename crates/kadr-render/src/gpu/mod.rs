@@ -713,7 +713,7 @@ mod tests {
             device::find_adapter(),
             device::most_powerful_adapter_of(wgpu::Backends::all()),
         ]
-        .map(|adapter| adapter.unwrap().get_info());
+        .map(|found| found.unwrap().1.get_info());
         assert_eq!(found, expected, "the quick search finds the same adapter");
 
         let pictures = [

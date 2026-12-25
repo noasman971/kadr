@@ -13,6 +13,7 @@
 //! Nothing here keeps the device open: it closes with the last renderer, on its
 //! thread, as it did when each had its own. A device left to the end of the
 //! program would be closed while the graphics libraries unload, and crash it.
+//! A graphics card's driver itself stays loaded ([`keep_driver_loaded`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -42,9 +43,12 @@ pub(crate) struct SharedGpu {
 
 impl SharedGpu {
     fn open() -> Result<Self, RenderError> {
-        let adapter = find_adapter()?;
+        let (instance, adapter) = find_adapter()?;
         let adapter_info = adapter.get_info();
         let (device, queue) = open_device(&adapter)?;
+        if is_graphics_card(&adapter_info) {
+            keep_driver_loaded(instance);
+        }
         let is_lost = Arc::new(AtomicBool::new(false));
         let lost_device = Arc::clone(&is_lost);
         device.set_device_lost_callback(move |_, _| lost_device.store(true, Ordering::Release));
@@ -104,6 +108,28 @@ pub(crate) fn software_adapter_requested() -> bool {
         .is_ok_and(|value| value.eq_ignore_ascii_case("software"))
 }
 
+/// Whether an adapter is a graphics card found without OpenGL. The others (a
+/// software renderer) are found by an instance that holds OpenGL's connection to
+/// the screen too, which must be closed before the program ends.
+fn is_graphics_card(adapter: &wgpu::AdapterInfo) -> bool {
+    adapter.backend != wgpu::Backend::Gl
+        && matches!(
+            adapter.device_type,
+            wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+        )
+}
+
+/// Keeps the driver behind `instance` in memory until the program ends.
+///
+/// Without it, the driver leaves with the last renderer and comes back with the
+/// next one, while threads that used it may still be ending: some drivers crash
+/// then. Nothing is open on the graphics card meanwhile, and nothing is left to
+/// close at the end of the program: a static value is never dropped.
+fn keep_driver_loaded(instance: wgpu::Instance) {
+    static LOADED_DRIVER: OnceLock<wgpu::Instance> = OnceLock::new();
+    LOADED_DRIVER.get_or_init(|| instance);
+}
+
 /// The interfaces to graphics drivers searched one at a time, in the order in
 /// which `wgpu` prefers them when it searches them all.
 const FIRST_SEARCHED_BACKENDS: [wgpu::Backends; 3] = [
@@ -112,28 +138,29 @@ const FIRST_SEARCHED_BACKENDS: [wgpu::Backends; 3] = [
     wgpu::Backends::DX12,
 ];
 
-/// The most powerful adapter (or the software one when requested): the one
-/// `wgpu` gives when it searches every interface at once, found sooner.
+/// The most powerful adapter (or the software one when requested), and the
+/// instance it was found by: the one `wgpu` gives when it searches every
+/// interface at once, found sooner.
 ///
 /// Searching them all takes most of the time a renderer takes to start: on
 /// Windows, DirectX 12 and OpenGL open every graphics card to describe it. A
 /// graphics card of its own found by the first interface would be chosen
 /// anyway. OpenGL describes the same cards as the others: it is only searched
 /// when they found none.
-pub(crate) fn find_adapter() -> Result<wgpu::Adapter, RenderError> {
+pub(crate) fn find_adapter() -> Result<(wgpu::Instance, wgpu::Adapter), RenderError> {
     if !software_adapter_requested() {
         let mut integrated_adapter = None;
         for backends in FIRST_SEARCHED_BACKENDS {
             if !wgpu::Instance::enabled_backend_features().contains(backends) {
                 continue;
             }
-            let Ok(adapter) = most_powerful_adapter_of(backends) else {
+            let Ok(found) = most_powerful_adapter_of(backends) else {
                 continue;
             };
-            match adapter.get_info().device_type {
-                wgpu::DeviceType::DiscreteGpu => return Ok(adapter),
+            match found.1.get_info().device_type {
+                wgpu::DeviceType::DiscreteGpu => return Ok(found),
                 wgpu::DeviceType::IntegratedGpu => {
-                    integrated_adapter.get_or_insert(adapter);
+                    integrated_adapter.get_or_insert(found);
                 }
                 _ => {}
             }
@@ -145,22 +172,24 @@ pub(crate) fn find_adapter() -> Result<wgpu::Adapter, RenderError> {
     most_powerful_adapter_of(wgpu::Backends::all())
 }
 
-/// The most powerful adapter of `backends`, or their software one when requested.
+/// The most powerful adapter of `backends`, or their software one when requested,
+/// and the instance it was found by.
 pub(crate) fn most_powerful_adapter_of(
     backends: wgpu::Backends,
-) -> Result<wgpu::Adapter, RenderError> {
+) -> Result<(wgpu::Instance, wgpu::Adapter), RenderError> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
-    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         force_fallback_adapter: software_adapter_requested(),
         ..Default::default()
     }))
     .map_err(|error| RenderError::NoGraphicsAdapter {
         reason: error.to_string(),
-    })
+    })?;
+    Ok((instance, adapter))
 }
 
 /// Opens `adapter` for Kadr's drawings.
