@@ -608,7 +608,11 @@ mod tests {
                 // Each channel holds the same plane, turned upside down in value for
                 // every other one.
                 let value_in = |channel: usize, value: u16| {
-                    if channel % 2 == 0 { value } else { 255 - value }
+                    if channel.is_multiple_of(2) {
+                        value
+                    } else {
+                        255 - value
+                    }
                 };
                 let interleaved: Vec<u8> = samples
                     .iter()

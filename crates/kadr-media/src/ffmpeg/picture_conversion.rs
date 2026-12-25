@@ -806,15 +806,15 @@ mod tests {
         let is_ten_bits = format == Pixel::YUV420P10LE;
         for plane in 0..picture.planes() {
             let stride = picture.stride(plane);
-            for (index, bytes) in picture.data_mut(plane).chunks_exact_mut(2).enumerate() {
+            let (pairs, _) = picture.data_mut(plane).as_chunks_mut::<2>();
+            for (index, bytes) in pairs.iter_mut().enumerate() {
                 let (row, column) = (index * 2 / stride, index * 2 % stride);
                 let value = (row * 31 + column * 17 + plane * 5) % 800 + 80;
-                let stored = if is_ten_bits {
+                *bytes = if is_ten_bits {
                     (value as u16).to_le_bytes()
                 } else {
                     [(value / 4) as u8, (value / 3 % 256) as u8]
                 };
-                bytes.copy_from_slice(&stored);
             }
         }
         picture
