@@ -25,7 +25,8 @@ use kadr_tools::{CLAUDE_UNDO_LABEL_PREFIX, EditableProject, ToolError, ToolSteps
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
 use crate::editing::ADD_FIRST_VIDEO_UNDO_LABEL;
-use crate::project_view::{ProjectView, ViewContext, build_project_view};
+use crate::known_files::{KnownFiles, MissingFileMarks};
+use crate::project_view::{ProjectView, ViewContext, build_project_view, files_shown_in};
 use crate::project_writer::{ProjectSaving, ProjectWriter, finish_writing_file};
 
 /// Extension of Kadr project files.
@@ -49,6 +50,8 @@ pub struct OpenProject {
     snapshot: Arc<Project>,
     /// The clips Claude's last change touched, for the front end to outline.
     clips_changed_by_claude: Vec<ClipId>,
+    /// Which of its files are on the disk.
+    files: KnownFiles,
 }
 
 impl OpenProject {
@@ -124,7 +127,10 @@ impl OpenProject {
         let session = EditSession::new(project).map_err(|error| {
             CommandError::new(ErrorCode::ProjectFileUnreadable, error).about_file(&file_path)
         })?;
+        let files = KnownFiles::default();
+        files.look_for_all(files_shown_in(&snapshot));
         Ok(Self {
+            files,
             session,
             identity: LAST_OPENING_NUMBER.fetch_add(1, Ordering::Relaxed) + 1,
             writer: ProjectWriter::new(file_path.clone()),
@@ -221,8 +227,11 @@ impl OpenProject {
         }
     }
 
-    /// The view the front end draws.
+    /// The view the front end draws. The files it says are missing are looked for
+    /// again from time to time, without waiting for the disk: a view that turns
+    /// out to be wrong about one is said to be ([`Self::missing_file_marks`]).
     pub fn view(&self) -> ProjectView {
+        self.files.show(files_shown_in(self.session.project()));
         let save_failure = self.writer.saving().failure();
         build_project_view(
             self.session.project(),
@@ -234,8 +243,15 @@ impl OpenProject {
                 adopts_first_video_format: self.adopts_first_video_format,
                 undo_label: self.session.next_undo_label(),
                 redo_label: self.session.next_redo_label(),
+                files: &self.files,
             },
         )
+    }
+
+    /// Tells whether the last view is still right about the files it said were
+    /// missing or not, without holding the project.
+    pub fn missing_file_marks(&self) -> MissingFileMarks {
+        self.files.missing_marks()
     }
 
     /// Applies a change: `change` receives the session and the "Automatic format"
@@ -482,7 +498,10 @@ mod tests {
         EditRequest, MediaPlacement, apply_edit_request, import_and_place_media,
         import_and_place_media_files, import_media_files,
     };
-    use kadr_core::commands::{AddTrack, TrackPosition};
+    use kadr_core::commands::{
+        AddClip, AddEffect, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition,
+    };
+    use kadr_core::effect::{ColorLut, EffectKind};
     use kadr_core::ids::ClipId;
     use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
     use kadr_core::time::Timestamp;
@@ -529,6 +548,64 @@ mod tests {
     fn tracks_saved_in(folder: &Path, file_name: &str) -> usize {
         let project = load_project_file(&folder.join(file_name)).unwrap();
         project.timeline().tracks().len()
+    }
+
+    /// Whether the view says that the project's only media file is missing, and
+    /// the LUT of its only clip.
+    fn missing_marks(open_project: &OpenProject) -> (bool, bool) {
+        let view = open_project.view();
+        let clip = view.tracks.iter().flat_map(|track| &track.clips).next();
+        let color_lut = clip.unwrap().color_lut.as_ref().unwrap();
+        (view.media[0].is_missing, color_lut.is_missing)
+    }
+
+    #[test]
+    fn the_first_view_of_a_project_says_which_files_are_missing() {
+        let folder = tempfile::tempdir().unwrap();
+        let video = folder.path().join("video.mp4");
+        let look = folder.path().join("look.cube");
+        for file in [&video, &look] {
+            fs::write(file, b"content").unwrap();
+        }
+        let mut open_project = first_project(folder.path());
+        add_track(&mut open_project);
+        let track_id = open_project.project().timeline().tracks()[0].id;
+        let second = Timestamp::from_whole_seconds(1);
+        open_project
+            .edit(|session, _| {
+                let created = session.execute(ImportMedia::new(MediaAssetDescription {
+                    file_path: video.clone(),
+                    display_name: "video.mp4".to_string(),
+                    kind: MediaKind::Video,
+                    duration: Some(TimeSpan::from_whole_seconds(4)),
+                    picture_size: Some(PictureSize {
+                        width_in_pixels: 1920,
+                        height_in_pixels: 1080,
+                    }),
+                    frame_rate: Some(FrameRate::FPS_30),
+                    audio_format: None,
+                }))?;
+                let media_id = created.first_media_asset_id().unwrap();
+                let clip =
+                    AddClip::media(track_id, media_id, Timestamp::ZERO, second, Timestamp::ZERO);
+                let clip_id = session.execute(clip)?.first_clip_id().unwrap();
+                let color_lut = EffectKind::ColorLut(ColorLut::at_full_strength(&look));
+                session.execute(AddEffect::new(clip_id, color_lut))
+            })
+            .unwrap();
+        assert_eq!(missing_marks(&open_project), (false, false));
+        let marks = open_project.missing_file_marks();
+        assert!(!marks.changed_since_the_last_view(std::time::Duration::MAX));
+        drop(open_project);
+
+        let reopen = || OpenProject::open(folder.path().join("First.kadr"), &|_| None).unwrap();
+        fs::remove_file(&video).unwrap();
+        fs::remove_file(&look).unwrap();
+        assert_eq!(missing_marks(&reopen()), (true, true));
+        // A folder is something, but no LUT.
+        fs::create_dir(&video).unwrap();
+        fs::create_dir(&look).unwrap();
+        assert_eq!(missing_marks(&reopen()), (false, true));
     }
 
     #[test]

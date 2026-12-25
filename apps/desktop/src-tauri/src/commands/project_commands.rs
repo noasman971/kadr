@@ -1,7 +1,9 @@
 //! Commands that create, open, rename and close projects.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use kadr_app_backend::known_files::MissingFileMarks;
 use kadr_app_backend::project_writer::ProjectSaving;
 use kadr_core::project::ProjectSettings;
 use serde::{Deserialize, Serialize};
@@ -155,6 +157,11 @@ pub async fn save_project(state: State<'_, AppState>) -> CommandResult<ProjectVi
     })
 }
 
+/// The longest the front end waits to know whether its view is right about the
+/// missing files. A disk slower than that is asked again by a later view; a save
+/// that fails must be told soon.
+const LONGEST_WAIT_FOR_MISSING_FILES: Duration = Duration::from_secs(1);
+
 /// How the saving of the changes made so far ended, once it has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -163,38 +170,57 @@ pub struct SaveOutcome {
     pub opening_identity: u64,
     /// Why the project could not be saved, if it could not.
     pub save_failure: Option<String>,
+    /// Whether a file the last view shows was lost or found since: the front end
+    /// asks for a new view.
+    pub missing_files_changed: bool,
 }
 
-/// Waits until the changes made so far are saved, without holding the project:
+/// Waits until the changes made so far are saved, and until the disk says which
+/// files are missing, without holding the project:
 /// an edit is answered before its file is written (decision record 0076), and
 /// the window must not say *Saved* when it was not. `None` when no project is
 /// open.
 #[tauri::command]
 pub async fn wait_until_saved(state: State<'_, AppState>) -> CommandResult<Option<SaveOutcome>> {
-    let Some((opening_identity, saving)) = saving_of_open_project(&state) else {
+    let Some((opening_identity, saving, marks)) = to_wait_for_in_open_project(&state) else {
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        Some(SaveOutcome {
-            opening_identity,
-            save_failure: saving.outcome(),
-        })
+        Some(outcome_of(opening_identity, &saving, &marks))
     })
     .await
     .map_err(CommandError::internal)
 }
 
-/// The open project's opening and saving, with the project let go.
-fn saving_of_open_project(state: &AppState) -> Option<(u64, ProjectSaving)> {
+/// Waits for `saving` to end, then for the disk to say whether `marks` are right.
+fn outcome_of(
+    opening_identity: u64,
+    saving: &ProjectSaving,
+    marks: &MissingFileMarks,
+) -> SaveOutcome {
+    SaveOutcome {
+        opening_identity,
+        save_failure: saving.outcome(),
+        missing_files_changed: marks.changed_since_the_last_view(LONGEST_WAIT_FOR_MISSING_FILES),
+    }
+}
+
+/// The open project's opening, its saving and its missing files, with the project
+/// let go.
+fn to_wait_for_in_open_project(state: &AppState) -> Option<(u64, ProjectSaving, MissingFileMarks)> {
     let open_project = state.lock_open_project();
     let open_project = open_project.as_ref()?;
-    Some((open_project.identity(), open_project.saving()))
+    Some((
+        open_project.identity(),
+        open_project.saving(),
+        open_project.missing_file_marks(),
+    ))
 }
 
 /// Waits until the open project is on the disk, trying a failed save once more:
 /// for the app that is about to exit.
 pub fn finish_saving_open_project(state: &AppState) {
-    if let Some((_, saving)) = saving_of_open_project(state) {
+    if let Some((_, saving, _)) = to_wait_for_in_open_project(state) {
         let _ = saving.finish();
     }
 }
@@ -256,7 +282,9 @@ fn sanitized_file_name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use kadr_core::commands::{AddTrack, TrackPosition};
+    use kadr_core::commands::{AddTrack, ImportMedia, TrackPosition};
+    use kadr_core::media_asset::{AudioFormat, MediaAssetDescription, MediaKind};
+    use kadr_core::time::TimeSpan;
     use kadr_core::timeline::TrackKind;
     use kadr_engine::project_files::load_project_file;
 
@@ -322,6 +350,46 @@ mod tests {
     fn tracks_saved_in(file_path: &Path) -> usize {
         let project = load_project_file(file_path).unwrap();
         project.timeline().tracks().len()
+    }
+
+    #[test]
+    fn the_end_of_a_save_says_that_a_file_was_lost_since_the_view() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = app_state_with_a_project(folder.path());
+        let song = MediaAssetDescription {
+            file_path: folder.path().join("deleted just after its import.mp3"),
+            display_name: "song".to_string(),
+            kind: MediaKind::Audio,
+            duration: Some(TimeSpan::from_whole_seconds(4)),
+            picture_size: None,
+            frame_rate: None,
+            audio_format: Some(AudioFormat {
+                sample_rate_in_hertz: 48_000,
+                channel_count: 2,
+            }),
+        };
+        let shows_it_missing = || {
+            state
+                .with_open_project(|open_project| Ok(open_project.view().media[0].is_missing))
+                .unwrap()
+        };
+        let says_a_file_changed = || {
+            let (opening, saving, marks) = to_wait_for_in_open_project(&state).unwrap();
+            let outcome = outcome_of(opening, &saving, &marks);
+            assert_eq!(outcome.save_failure, None);
+            outcome.missing_files_changed
+        };
+        state
+            .with_open_project(|open_project| {
+                open_project.edit(|session, _| session.execute(ImportMedia::new(song.clone())))
+            })
+            .unwrap();
+        // The first view does not wait for the disk: it may say either.
+        shows_it_missing();
+        // Several times: a very busy computer may take more than one wait.
+        assert!((0..30).any(|_| says_a_file_changed()));
+        assert!(shows_it_missing());
+        assert!(!says_a_file_changed());
     }
 
     #[test]

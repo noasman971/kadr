@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectView, SaveOutcome } from "../api/types";
 
-const backend = vi.hoisted(() => ({ waitUntilSaved: vi.fn<() => Promise<SaveOutcome | null>>() }));
+const backend = vi.hoisted(() => ({
+  waitUntilSaved: vi.fn<() => Promise<SaveOutcome | null>>(),
+  getProjectView: vi.fn<() => Promise<ProjectView | null>>(),
+}));
 vi.mock("../api/backend", () => ({ backend }));
 
 const { editor } = await import("./editor.svelte");
@@ -32,13 +35,13 @@ describe("whether the project is saved", () => {
     const answers = heldAnswers();
     editor.acceptView(viewAt(2));
     expect(saveState.failure).toBeNull();
-    answers[0]!({ openingIdentity: 1, saveFailure: "the disk is full" });
+    answers[0]!({ openingIdentity: 1, saveFailure: "the disk is full", missingFilesChanged: false });
     await settled();
     expect(saveState.failure).toBe("the disk is full");
 
     // The next change is saved: the view still knew about the failure only.
     editor.acceptView(viewAt(3, "the disk is full"));
-    answers[1]!({ openingIdentity: 1, saveFailure: null });
+    answers[1]!({ openingIdentity: 1, saveFailure: null, missingFilesChanged: false });
     await settled();
     expect(saveState.failure).toBeNull();
   });
@@ -49,10 +52,10 @@ describe("whether the project is saved", () => {
     editor.acceptView(viewAt(3));
     editor.acceptView(viewAt(4));
     expect(answers).toHaveLength(1);
-    answers[0]!({ openingIdentity: 1, saveFailure: null });
+    answers[0]!({ openingIdentity: 1, saveFailure: null, missingFilesChanged: false });
     await settled();
     expect(answers).toHaveLength(2);
-    answers[1]!({ openingIdentity: 1, saveFailure: "gone" });
+    answers[1]!({ openingIdentity: 1, saveFailure: "gone", missingFilesChanged: false });
     await settled();
     expect(answers).toHaveLength(2);
     expect(saveState.failure).toBe("gone");
@@ -62,12 +65,38 @@ describe("whether the project is saved", () => {
     const answers = heldAnswers();
     editor.acceptView(viewAt(2));
     editor.showProject(viewAt(1, null, 2));
-    answers[0]!({ openingIdentity: 1, saveFailure: "the disk is full" });
+    answers[0]!({ openingIdentity: 1, saveFailure: "the disk is full", missingFilesChanged: false });
     await settled();
     expect(saveState.failure).toBeNull();
-    answers[1]!({ openingIdentity: 2, saveFailure: null });
+    answers[1]!({ openingIdentity: 2, saveFailure: null, missingFilesChanged: false });
     await settled();
     expect(saveState.failure).toBeNull();
+  });
+
+  it("asks for the view again when a file was lost or found, and only then", async () => {
+    const answers = heldAnswers();
+    const lost = { ...viewAt(2), name: "with a file missing" };
+    backend.getProjectView.mockReset().mockResolvedValue(lost);
+    editor.acceptView(viewAt(2));
+    answers[0]!({ openingIdentity: 1, saveFailure: null, missingFilesChanged: true });
+    await settled();
+    expect(editor.view?.name).toBe("with a file missing");
+    expect(answers).toHaveLength(2);
+    answers[1]!({ openingIdentity: 1, saveFailure: null, missingFilesChanged: false });
+    await settled();
+    expect(backend.getProjectView).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not ask for the view of the project left", async () => {
+    const answers = heldAnswers();
+    backend.getProjectView.mockReset().mockResolvedValue(null);
+    editor.acceptView(viewAt(2));
+    editor.showProject(viewAt(1, null, 2));
+    answers[0]!({ openingIdentity: 1, saveFailure: null, missingFilesChanged: true });
+    await settled();
+    expect(backend.getProjectView).not.toHaveBeenCalled();
+    answers[1]!({ openingIdentity: 2, saveFailure: null, missingFilesChanged: false });
+    await settled();
   });
 
   it("keeps what the view says when the back end does not answer", async () => {
@@ -76,7 +105,7 @@ describe("whether the project is saved", () => {
     await settled();
     expect(saveState.failure).toBe("the disk is full");
     // And goes on following.
-    backend.waitUntilSaved.mockResolvedValue({ openingIdentity: 1, saveFailure: null });
+    backend.waitUntilSaved.mockResolvedValue({ openingIdentity: 1, saveFailure: null, missingFilesChanged: false });
     editor.acceptView(viewAt(3, "the disk is full"));
     await settled();
     expect(saveState.failure).toBeNull();

@@ -156,6 +156,7 @@ fn check_view_of(project: &Project) {
         adopts_first_video_format: false,
         undo_label: None,
         redo_label: None,
+        files: &crate::known_files::KnownFiles::default(),
     };
     let view = build_project_view(project, &context);
     for (media, asset) in view.media.iter().zip(project.media_assets()) {

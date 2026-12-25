@@ -25,6 +25,11 @@ use kadr_media::MediaBackend;
 /// Openings timed.
 const OPENING_COUNT: usize = 11;
 
+/// Views timed after a pause, and the pause: longer than what the disk said of
+/// the files is believed.
+const LATER_VIEW_COUNT: usize = 7;
+const PAUSE: Duration = Duration::from_millis(2_300);
+
 /// A project whose media files are `videos`, one second of each on the timeline.
 fn project_of(backend: &dyn MediaBackend, videos: &[PathBuf]) -> Result<Project, Box<dyn Error>> {
     let mut session = EditSession::new(Project::new(ProjectSettings::landscape_1080p()))?;
@@ -90,11 +95,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         views.push(start.elapsed() - opened);
         assert!(view.media.iter().all(|media| !media.is_missing));
     }
+    let open_project = OpenProject::open(file_path.clone(), &|_| None)?;
+    let mut later_views = Vec::new();
+    for _ in 0..LATER_VIEW_COUNT {
+        std::thread::sleep(PAUSE);
+        let start = Instant::now();
+        open_project.view();
+        later_views.push(start.elapsed());
+    }
+    drop(open_project);
     println!(
-        "{count} videos: opened in {:.1} ms ({}), view built in {:.2} ms",
+        "{count} videos: opened in {:.1} ms ({}), view built in {:.2} ms, {:.2} ms after a pause \
+         ({})",
         median(&mut openings),
         spread(&openings),
         median(&mut views),
+        median(&mut later_views),
+        spread(&later_views),
     );
     for file in videos.iter().chain([&file_path]) {
         std::fs::remove_file(file)?;

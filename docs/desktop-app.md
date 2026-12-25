@@ -119,6 +119,7 @@ its `speech` feature the transcribed subtitles: only the desktop turns them on.
 |---|---|
 | `open_project.rs` (shared) | The project being edited: `EditSession` (undo / redo), its `.kadr` file, the revision counter, the snapshot shared with the worker threads. **Every change goes through `OpenProject::edit`**, which has the file saved afterwards |
 | `project_writer.rs` (shared) | The thread that saves the open project just after each change (decision record 0076, "Projects on disk" below) |
+| `known_files.rs` (shared) | Which media files and LUTs are on the disk, for `isMissing`: asked on a thread of its own, so no view waits for a disk that sleeps ("Projects on disk" below) |
 | `editing.rs` (shared) | `EditRequest`: what the interface can ask, and the rules each request follows (for example *add at the end of the first track of the right kind*). One request is one undo step; undo labels are keys the front end translates |
 | `project_view.rs` (shared) | `ProjectView`: the description the front end draws, rebuilt after every change, with tracks in display order and computed clip lengths |
 | `media_workers.rs` | The preview and thumbnail threads, which own their decoders (FFmpeg's are not `Send`). The preview thread renders only the newest waiting request. Both read proxies when they are ready, and close their files on request. Dropping a worker ends its thread and waits for it; tests (`AppState::for_tests`) give the preview the CPU renderer, so they open no GPU |
@@ -145,6 +146,11 @@ its `speech` feature the transcribed subtitles: only the desktop turns them on.
 
 The front end holds **no project data of its own**: it draws the latest project view
 and sends requests. Selection, playhead and zoom are its only state.
+
+**A view is replaced, never changed in place** (`$state.raw`, decision record 0076). What
+an edit left alone keeps the same objects from one view to the next (`viewReuse.ts`), so
+only the clips it changed are drawn again; `findClip` (`timeline/clipIndex.ts`) looks a
+clip up in an index made once per view.
 
 ## Preview
 
@@ -280,6 +286,13 @@ waiting; a new start, speed, revision or size asks its frames afresh.
   only knows about the saves before it: `state/saveState.svelte.ts` waits for the save
   after each view (`wait_until_saved`) and says how it ended. The next change, Ctrl+S or
   leaving the project tries again.
+- **Missing files:** a view says what the disk last said of the media files and LUTs.
+  The first view after two seconds has the disk asked again in the background. When a
+  file was lost or found since the view, the answer to `wait_until_saved` says so
+  (`missingFilesChanged`) and the front end asks for the view again. Opening a project
+  waits for the disk: its first view is right.
+- Opening a project describes its videos eight at a time, to turn upright those an old
+  Kadr saved lying (decision record 0070).
 - Renaming the project renames its file. The recent list follows renames.
 
 ## Editing on the timeline
@@ -295,6 +308,10 @@ request when it ends, so one gesture is one undo step:
   clip would land (red, with the reason, when it cannot), the yellow snapping guide,
   the length while trimming. Clips are dragged with pointer events, not HTML drag
   and drop (see the pitfalls in `CLAUDE.md`).
+- **Only the clips on screen are in the page** (`drawnClips.ts`, decision record 0076),
+  with a margin, and those a gesture or the keyboard still needs wherever they are:
+  dragged, trimmed, pressed, focused or selected. Code that looks for a clip's element
+  (`data-clip-id`) may find none.
 - **Media dragged from the library** cross two panels: `state/mediaDrag.svelte.ts`
   holds the gesture, the library starts it, the timeline previews and places the
   clip, and the editor screen draws the badge under the pointer.

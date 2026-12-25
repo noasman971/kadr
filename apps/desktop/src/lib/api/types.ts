@@ -811,6 +811,8 @@ export interface SaveOutcome {
   openingIdentity: number;
   /** Why the project could not be saved, or `null`. */
   saveFailure: string | null;
+  /** A file the last view shows was lost or found since: it is out of date. */
+  missingFilesChanged: boolean;
 }
 
 /** What Claude did to the project, sent by the back end (`claude_link.rs`). */

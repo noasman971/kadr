@@ -116,6 +116,20 @@ class EditorState {
     }
   }
 
+  /**
+   * Asks for the project's view again, after the changes asked before it: the
+   * disk said something else of its files since (`saveState.svelte.ts`).
+   */
+  async refreshView(): Promise<void> {
+    await this.inOrder(async () => {
+      // Not answered: the view of the next change says the same.
+      const view = await backend.getProjectView().catch(() => null);
+      if (view) {
+        this.acceptView(view);
+      }
+    });
+  }
+
   /** Opens a project view (after creating or opening a project). */
   showProject(view: ProjectView): void {
     this.leaveProject();

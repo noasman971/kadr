@@ -9,6 +9,8 @@
 //! - [`open_project`]: the project being edited, saved after every change;
 //! - [`project_writer`]: the thread that writes it to its file, just after each
 //!   change (decision record 0076);
+//! - [`known_files`]: which of its files are on the disk, for the view to say
+//!   those missing without waiting for a disk that sleeps;
 //! - [`editing`]: the edit requests and the rules each one follows, one undo
 //!   step per gesture;
 //! - [`project_view`]: the description of the project a front end draws (the
@@ -61,6 +63,7 @@ pub mod editing;
 pub mod export_job;
 #[cfg(test)]
 mod generated_projects;
+pub mod known_files;
 pub mod loudness_jobs;
 pub mod media_workers;
 pub mod open_project;
