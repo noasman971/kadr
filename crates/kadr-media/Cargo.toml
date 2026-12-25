@@ -69,6 +69,10 @@ name = "sound_range_start"
 required-features = ["ffmpeg"]
 
 [[test]]
+name = "known_files"
+required-features = ["ffmpeg"]
+
+[[test]]
 name = "reading_paths"
 required-features = ["ffmpeg"]
 

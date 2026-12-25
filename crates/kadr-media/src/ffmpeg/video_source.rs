@@ -23,14 +23,14 @@ use kadr_core::media_asset::PictureSize;
 use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 
+use super::known_files::{StreamKind, open_stream};
 use super::picture_conversion::PictureConverter;
 use super::time_conversion::{
     frame_time_on_grid, frame_time_rounding, microseconds_from_timestamp,
     timestamp_from_stream_units,
 };
 use super::{
-    DecoderThreading, PictureDecoder, decoding_failure, is_still_image_format, open_input_file,
-    open_picture_decoder,
+    DecoderThreading, PictureDecoder, decoding_failure, is_still_image_format, open_picture_decoder,
 };
 use crate::backend::VideoFrameSource;
 use crate::error::MediaError;
@@ -108,9 +108,17 @@ impl KeyframeSpacing {
     }
 }
 
-/// How much earlier a jump that landed after the time asked for is made again: more than
-/// a file's frames are out of order, 16 of them at most.
-const SECOND_JUMP_DISTANCE: TimeSpan = TimeSpan::from_milliseconds(600);
+/// How much before the time asked for a jump aims, in turn, until it lands before it.
+/// The second is more than frames are out of order in a file, 16 of them at most; the
+/// others are for formats that do not jump to keyframes (MPEG-TS), up to a very long
+/// distance between two.
+const JUMP_MARGINS: [TimeSpan; 5] = [
+    TimeSpan::ZERO,
+    TimeSpan::from_milliseconds(600),
+    TimeSpan::from_milliseconds(3_000),
+    TimeSpan::from_milliseconds(12_000),
+    TimeSpan::from_milliseconds(60_000),
+];
 
 /// A frame decoded from the file, converted to an upright [`VideoFrame`] only
 /// when it is shown.
@@ -154,7 +162,7 @@ impl FfmpegVideoFrameSource {
         purpose: ReadingPurpose,
         described_size: Option<PictureSize>,
     ) -> Result<Self, MediaError> {
-        let input = open_input_file(file_path)?;
+        let (input, stream) = open_stream(file_path, StreamKind::Pictures)?;
         let is_still_image = is_still_image_format(&input);
         let PictureDecoder {
             stream_index,
@@ -164,7 +172,7 @@ impl FfmpegVideoFrameSource {
             stored_size,
             orientation,
             decoder,
-        } = open_picture_decoder(&input, file_path, purpose.decoder_threading())?;
+        } = open_picture_decoder(stream, file_path, purpose.decoder_threading())?;
         let orientation = if described_size == Some(stored_size) {
             PictureOrientation::UPRIGHT
         } else {
@@ -241,13 +249,19 @@ impl FfmpegVideoFrameSource {
         is_backwards || is_far_ahead
     }
 
-    /// Jumps to the keyframe at or before `source_time`.
-    fn seek_to_keyframe_before(&mut self, source_time: Timestamp) -> Result<(), MediaError> {
+    /// Jumps to the keyframe at or before the moment `margin` before `source_time`, which
+    /// may be before the start of the file.
+    fn seek_to_keyframe_before(
+        &mut self,
+        source_time: Timestamp,
+        margin: TimeSpan,
+    ) -> Result<(), MediaError> {
         // Container timestamps include the stream's start offset.
         let stream_start =
             timestamp_from_stream_units(self.stream_start_in_stream_units, self.stream_time_base);
         let target_in_file = stream_start + TimeSpan::from_ticks(source_time.ticks());
-        let target_in_microseconds = microseconds_from_timestamp(target_in_file);
+        let target_in_microseconds = microseconds_from_timestamp(target_in_file)
+            - microseconds_from_timestamp(Timestamp::ZERO + margin);
         self.input
             .seek(target_in_microseconds, ..target_in_microseconds)
             .map_err(|error| decoding_failure(&self.file_path, "jumping to a keyframe", error))?;
@@ -263,20 +277,19 @@ impl FfmpegVideoFrameSource {
     ///
     /// FFmpeg rounds the time of a jump to the stream's unit: asked for a moment just
     /// before a keyframe, it lands on that keyframe, after the frame asked for. The jump
-    /// is then made again, a little earlier.
+    /// is then made again, earlier.
     fn jump_to(&mut self, source_time: Timestamp) -> Result<(), MediaError> {
-        self.seek_to_keyframe_before(source_time)?;
-        self.decode_forward_to(source_time)?;
-        let landed_too_late = self
-            .current_frame
-            .as_ref()
-            .is_some_and(|frame| frame.source_time > source_time);
-        if landed_too_late {
-            let earlier_time = source_time
-                .checked_sub(SECOND_JUMP_DISTANCE)
-                .unwrap_or(Timestamp::ZERO);
-            self.seek_to_keyframe_before(earlier_time)?;
+        for margin in JUMP_MARGINS {
+            self.seek_to_keyframe_before(source_time, margin)?;
             self.decode_forward_to(source_time)?;
+            let has_landed_in_time = self
+                .current_frame
+                .as_ref()
+                .is_some_and(|frame| frame.source_time <= source_time);
+            let was_from_the_start = source_time.checked_sub(margin).is_none();
+            if has_landed_in_time || was_from_the_start {
+                break;
+            }
         }
         if let Some(keyframe) = self.keyframe_spacing.last_keyframe {
             self.keyframe_spacing.see_jump(keyframe, source_time);

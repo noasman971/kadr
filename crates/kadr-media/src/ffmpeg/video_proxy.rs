@@ -38,6 +38,7 @@ use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
 use super::display_matrix::picture_orientation_of;
+use super::known_files::{StreamKind, open_stream};
 use super::picture_conversion::{
     FORMAT_CONVERTED_TO_SDR, color_space_of, colors_after_scaling, colors_to_convert_of,
     converted_to_sdr, copy_rgba_plane, has_transparency, is_full_range_format, is_read_as_rgba,
@@ -231,18 +232,18 @@ struct ProxySource {
 
 impl ProxySource {
     fn open(file_path: &Path) -> Result<Self, MediaError> {
-        let input = open_input_file(file_path)?;
-        let frame_rate = find_picture_stream(&input)
-            .and_then(|stream| read_frame_rate(&stream))
-            .map(|rate| Rational::new(rate.numerator() as i32, rate.denominator() as i32));
+        let (input, stream) = open_stream(file_path, StreamKind::Pictures)?;
         let PictureDecoder {
             stream_index,
             stream_time_base,
             stream_start_in_stream_units,
+            nominal_frame_rate,
             orientation,
             decoder,
             ..
-        } = open_picture_decoder(&input, file_path, DecoderThreading::Frames)?;
+        } = open_picture_decoder(stream, file_path, DecoderThreading::Frames)?;
+        let frame_rate = nominal_frame_rate
+            .map(|rate| Rational::new(rate.numerator() as i32, rate.denominator() as i32));
         Ok(Self {
             input,
             file_path: file_path.to_path_buf(),

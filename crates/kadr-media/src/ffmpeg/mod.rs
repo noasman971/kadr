@@ -3,13 +3,15 @@
 //! Built on the `ffmpeg-next` crate, which links to the FFmpeg libraries
 //! (version 7 or newer). See README.md for how to install them.
 //!
-//! Only `stream_tag`, `stream_choice` and `sound_filters` contain `unsafe` code: a field
-//! each that `ffmpeg-next` cannot set (decision records 0100 and 0078).
+//! Only `stream_tag`, `stream_choice`, `sound_filters` and `known_files` contain `unsafe`
+//! code: a field that `ffmpeg-next` cannot set, or a call it does not offer (decision
+//! records 0100 and 0078).
 
 mod audio_segment;
 mod audio_track;
 mod display_matrix;
 mod export_capabilities;
+mod known_files;
 mod mp4_sink;
 mod picture_conversion;
 mod probe;
@@ -31,6 +33,7 @@ use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
+use self::known_files::ExaminedStream;
 use self::video_source::{FfmpegVideoFrameSource, ReadingPurpose};
 use crate::audio_buffer::AudioBuffer;
 use crate::backend::{
@@ -230,19 +233,14 @@ enum DecoderThreading {
     Slices,
 }
 
-/// Opens the decoder of the best picture stream of `input`.
+/// Opens the decoder of a file's picture stream.
 fn open_picture_decoder(
-    input: &ffmpeg::format::context::Input,
+    stream: ExaminedStream,
     file_path: &Path,
     threading: DecoderThreading,
 ) -> Result<PictureDecoder, MediaError> {
-    let stream = find_picture_stream(input).ok_or_else(|| MediaError::NoVideoStream {
-        file_path: file_path.to_path_buf(),
-    })?;
-    let stream_time_base = stream.time_base();
-    let mut codec_context =
-        ffmpeg::codec::context::Context::from_parameters(stream.parameters())
-            .map_err(|error| decoding_failure(file_path, "reading the video parameters", error))?;
+    let mut codec_context = ffmpeg::codec::context::Context::from_parameters(stream.parameters)
+        .map_err(|error| decoding_failure(file_path, "reading the video parameters", error))?;
     // One thread per core (a count of 0), on frames or on slices.
     codec_context.set_threading(ffmpeg::codec::threading::Config::kind(match threading {
         DecoderThreading::Frames => ffmpeg::codec::threading::Type::Frame,
@@ -252,18 +250,18 @@ fn open_picture_decoder(
         .decoder()
         .video()
         .map_err(|error| decoding_failure(file_path, "opening the video decoder", error))?;
-    decoder.set_packet_time_base(stream_time_base);
+    decoder.set_packet_time_base(stream.time_base);
     let stored_size = PictureSize {
         width_in_pixels: decoder.width(),
         height_in_pixels: decoder.height(),
     };
     Ok(PictureDecoder {
-        stream_index: stream.index(),
-        stream_time_base,
-        stream_start_in_stream_units: stream.start_time().max(0),
-        nominal_frame_rate: probe::read_frame_rate(&stream),
+        stream_index: stream.index,
+        stream_time_base: stream.time_base,
+        stream_start_in_stream_units: stream.start_in_stream_units,
+        nominal_frame_rate: stream.nominal_frame_rate,
         stored_size,
-        orientation: display_matrix::picture_orientation_of(&stream, stored_size),
+        orientation: display_matrix::applied_orientation(stream.asked_orientation, stored_size),
         decoder,
     })
 }

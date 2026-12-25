@@ -25,6 +25,8 @@ use kadr_media::{AudioSegmentRequest, FfmpegBackend, MediaBackend, VideoFrame, V
 const FRAMES_IN_ORDER: u64 = 90;
 /// Random moments jumped to.
 const JUMP_COUNT: u64 = 24;
+/// How many times the video is opened again, up to its first picture.
+const OPENING_COUNT: u32 = 12;
 /// Frames stepped back, one at a time.
 const STEPS_BACK: u64 = 30;
 /// Moves forward, as when the playhead is dragged.
@@ -131,6 +133,14 @@ fn measure_pictures(
         }
         series.print(name);
     }
+    // The file has been opened several times: this is what each clip of it costs.
+    let mut openings = Series::default();
+    for _ in 0..OPENING_COUNT {
+        let started = Instant::now();
+        let frame = opening.open(backend, video)?.frame_at(moment(0))?;
+        openings.add(started.elapsed(), &frame);
+    }
+    openings.print("opened again");
     let mut source = opening.open(backend, video)?;
     let mut series = Series::default();
     for number in random_numbers().take(JUMP_COUNT as usize) {
