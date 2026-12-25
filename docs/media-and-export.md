@@ -275,7 +275,7 @@ the start of the plan to the finished file:
 |---|---|---|---|---|
 | A whole 1080p video, 60 s | 7.9 s | 1.7 s | 4.5 times | 49 MB → 157 MB |
 | A whole 4K video, 20 s | 9.3 s | 1.7 s | 5.5 times (one run) | 64 MB → 154 MB |
-| Five clips of it, a title, a colour change: 76 % copied | 7.1 s | 5.1 s | 1.4 times | 46 MB → 149 MB |
+| Five clips of the first one, a title, a colour change: 76 % copied | 7.1 s | 5.1 s | 1.4 times | 46 MB → 149 MB |
 
 What is left when everything is copied is nearly all the sound's encoding. In an edited
 project, the graphics card has to be opened all the same and the encoder starts again for
