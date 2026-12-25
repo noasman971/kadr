@@ -21,6 +21,7 @@ import type {
   TranscribedSubtitles,
 } from "../api/types";
 import { namesOfBlurs } from "../blur/unsureMoments";
+import { NO_LOOK, chosenTileOf, copiedMessageKey, type LookTileId } from "../color/readyLooks";
 import { quoted, t, translations, undoStepDisplayName } from "../i18n/i18n.svelte";
 import { snapToFrame, ticksToSeconds, type FrameRate } from "../time/ticks";
 import { clipsById, findClip } from "../timeline/clipIndex";
@@ -250,6 +251,23 @@ class EditorState {
     await this.applyChange(() => backend.chooseClipLutFile(clipId, filePath, openingIdentity));
   }
 
+  /**
+   * Gives a clip the look of a tile, or takes its look away (one undo step), in
+   * the project of `openingIdentity` only. The look it has is read once the
+   * changes asked before are answered: of two quick clicks, the last one counts.
+   */
+  async chooseLookTile(clipId: number, tile: LookTileId, openingIdentity: number | null): Promise<void> {
+    await this.applyChange(async () => {
+      const clip = this.clipOfOpening(openingIdentity, clipId);
+      if (!clip || chosenTileOf(clip.colorLut) === tile) {
+        return null;
+      }
+      return tile === NO_LOOK
+        ? backend.applyEdit({ type: "removeClipLut", clipId }, openingIdentity)
+        : backend.chooseReadyLook(clipId, tile, openingIdentity);
+    });
+  }
+
   /** Gives a title a named style's look (one undo step), in the project of `openingIdentity` only. */
   async applyTitleStyle(
     clipId: number,
@@ -358,12 +376,16 @@ class EditorState {
   /**
    * Sends a change once the ones before it are answered, and shows its result.
    * Returns the answer, whose view has the change's step on top, or null when
-   * the change was refused (explained to the user).
+   * the change was refused (explained to the user) or had nothing to do (`send`
+   * answers null).
    */
-  private applyChange(send: () => Promise<EditResponse>): Promise<EditResponse | null> {
+  private applyChange(send: () => Promise<EditResponse | null>): Promise<EditResponse | null> {
     return this.inOrder(async () => {
       try {
         const response = await send();
+        if (!response) {
+          return null;
+        }
         this.acceptView(response.view);
         this.announceNotices(response.outcome.notices, response.view);
         return response;
@@ -586,6 +608,16 @@ class EditorState {
           message: t("toast.mediaReplaced"),
           details: changes.length > 0 ? changes.join("\n") : undefined,
           action: this.undoActionFor(view),
+        });
+      } else if (notice.type === "settingsCopied") {
+        const isDone = notice.changedClipCount > 0;
+        toasts.show({
+          tone: isDone ? "success" : "info",
+          // A second press says so in place of the first one's notice.
+          group: `settings-copied-${notice.setting}`,
+          message: t(copiedMessageKey(notice), { count: notice.clipCount }),
+          // Nothing changed: the last step is another one, not to be undone here.
+          action: isDone ? this.undoActionFor(view) : undefined,
         });
       } else if (notice.type === "subtitlesTranscribed") {
         toasts.show(

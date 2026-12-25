@@ -230,9 +230,35 @@ export class EditorSession {
 
   set notice(words: string | null) {
     this.#notice = words;
+    this.noticedStep = null;
     this.isNoticeKept = false;
     if (words !== null) {
       this.noticesShown += 1;
+    }
+  }
+
+  /** The step the notice offers to undo (`null`: none). */
+  private noticedStep = $state.raw<{ openingIdentity: number; revision: number } | null>(null);
+
+  /**
+   * Says `words` about the last step, and offers to undo it: for a change of many
+   * clips at once, made from a sheet that covers the editor's own Undo.
+   */
+  sayWithUndo(words: string): void {
+    this.notice = words;
+    this.noticedStep = this.view && { openingIdentity: this.view.openingIdentity, revision: this.view.revision };
+  }
+
+  /** Whether the notice offers to undo its step: only while that is the last one. */
+  get canUndoNoticedStep(): boolean {
+    const { noticedStep: step, view } = this;
+    return step !== null && view?.openingIdentity === step.openingIdentity && view.revision === step.revision;
+  }
+
+  /** Undoes the step the notice tells of, never one made since. */
+  async undoNoticedStep(): Promise<void> {
+    if (this.canUndoNoticedStep) {
+      await this.historyStep(backend.undo, "undone", this.noticedStep?.revision);
     }
   }
 
@@ -1362,16 +1388,18 @@ export class EditorSession {
   /**
    * Undoes or redoes a step of the project shown now, once the changes asked
    * before are answered: the step is the one there is then (a second quick tap
-   * undoes the one before), and nothing happens when there is none left.
+   * undoes the one before), and nothing happens when there is none left. With
+   * `onlyAtRevision`, nothing happens either once the project has changed since.
    */
   private async historyStep(
     step: (openingIdentity: number | null) => Promise<ProjectView>,
     done: "undone" | "redone",
+    onlyAtRevision?: number,
   ): Promise<void> {
     const openingIdentity = this.view?.openingIdentity ?? null;
     await this.inOrder(async () => {
       const view = this.view;
-      if (!view || view.openingIdentity !== openingIdentity) {
+      if (!view || view.openingIdentity !== openingIdentity || (onlyAtRevision !== undefined && view.revision !== onlyAtRevision)) {
         return;
       }
       const label = done === "undone" ? view.undoLabel : view.redoLabel;

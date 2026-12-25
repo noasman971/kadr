@@ -21,6 +21,8 @@
 //!   [`title_overlay`] where a title's box is;
 //! - [`text_library`]: the templates, letterings, animations and fonts a title
 //!   tool offers, with their moving tiles, and the looks the user saved;
+//! - [`ready_looks`]: Kadr's own looks on the clip's own frame, to choose from
+//!   (decision record 0158);
 //! - [`tracking_job`] and [`blur_results`]: following a box drawn on the
 //!   preview in the background, for a new tracked blur or the correction of
 //!   one, and adding the result to the project it started on;
@@ -75,6 +77,7 @@ pub mod project_view;
 #[cfg(test)]
 mod project_view_reference;
 pub mod project_writer;
+pub mod ready_looks;
 pub mod silence_search;
 #[cfg(feature = "sound-search")]
 pub mod sound_files;

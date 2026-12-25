@@ -469,7 +469,8 @@ undo step:
     front end cannot name a file the back end has not read.
   - A new file keeps the strength the project has then. A first file starts at
     100 %.
-  - *Reset* removes the colour adjustment and the LUT in one step.
+  - *Reset* leaves the LUT: *None* among the looks, or *Remove the LUT*, takes it off
+    (decision record 0158).
   - The view says when the file has gone (`isMissing`): the clip is then shown
     without its look.
 - A speed change keeps the clip's start; a clip that would then overlap the next one

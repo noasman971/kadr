@@ -68,7 +68,7 @@
   import { addBackStep } from "../state/backSteps";
   import { editorSession } from "../state/editorSession.svelte";
   import { keyboardSpace } from "../state/keyboardSpace.svelte";
-  import { onceRead } from "../state/noticeMoment";
+  import { NOTICE_MILLISECONDS, NOTICE_WITH_UNDO_MILLISECONDS, onceRead } from "../state/noticeMoment";
   import { SMALLEST_PREVIEW_HEIGHT, previewCover, sheetSpace } from "../state/sheetSpace.svelte";
 
   let topBar: HTMLElement | undefined = $state();
@@ -155,7 +155,8 @@
     if (untrack(() => editorSession.notice === null || editorSession.isNoticeKept)) {
       return;
     }
-    return onceRead(() => (editorSession.notice = null), document);
+    const moment = untrack(() => editorSession.canUndoNoticedStep) ? NOTICE_WITH_UNDO_MILLISECONDS : NOTICE_MILLISECONDS;
+    return onceRead(() => (editorSession.notice = null), document, moment);
   });
 
   const preparedVideos = editorSession.preparedVideos;
@@ -225,6 +226,7 @@
       isNoticeKept={editorSession.isNoticeKept}
       onDismiss={() => (editorSession.failure = null)}
       onDismissNotice={() => (editorSession.notice = null)}
+      onUndo={editorSession.canUndoNoticedStep ? () => void editorSession.undoNoticedStep() : null}
     />
   </PreviewSurface>
 

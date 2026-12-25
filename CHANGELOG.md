@@ -8,6 +8,20 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (ready-made looks)
+
+- Twelve ready-made looks (Soft film, Warm evening, Cold morning, Faded, Clear, Deep,
+  Night, Golden skin, Forest, Vivid, Black and white, Strong black and white), shown on
+  the clip's own picture and with a strength, on the computer (*Color*) and on the phone
+  (*Look*). Kadr computes them: nothing to download (decision record 0158).
+- *On every clip* gives a clip's colours, look or background to the other clips of its
+  track in one undo step; on the phone, to the clips of the main video, with an *Undo* in
+  the notice.
+
+### Changed (looks)
+
+- Resetting a clip's colours no longer removes its look, which has its own *None*.
+
 ### Changed (the phone waits less)
 
 - Play starts sooner after a pause: the phone's sound output stays awake for 15 seconds

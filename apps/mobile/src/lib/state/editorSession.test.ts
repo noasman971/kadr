@@ -1969,6 +1969,38 @@ describe("undo tapped twice quickly", () => {
   });
 });
 
+describe("a notice that offers to undo", () => {
+  async function sessionSaying() {
+    const session = await sessionWithAProject();
+    session.view = { ...projectView(2), undoLabel: "Split clip" };
+    session.sayWithUndo("Same look on the 3 other clips.");
+    backend.undo.mockResolvedValue(projectView(3));
+    return session;
+  }
+
+  it("undoes the step it tells of, once", async () => {
+    const session = await sessionSaying();
+    expect(session.canUndoNoticedStep).toBe(true);
+    await Promise.all([session.undoNoticedStep(), session.undoNoticedStep()]);
+    expect(backend.undo).toHaveBeenCalledTimes(1);
+    expect(session.notice).toBe(translate("editor.undone", { step: translateUndoLabel("Split clip") }));
+    expect(session.canUndoNoticedStep).toBe(false);
+  });
+
+  it("offers it no more once another step was made or something else is said", async () => {
+    const session = await sessionSaying();
+    session.view = projectView(3);
+    expect(session.canUndoNoticedStep).toBe(false);
+    await session.undoNoticedStep();
+    expect(backend.undo).not.toHaveBeenCalled();
+
+    session.sayWithUndo("Same colours on the other clip.");
+    expect(session.canUndoNoticedStep).toBe(true);
+    session.notice = "Cues added.";
+    expect(session.canUndoNoticedStep).toBe(false);
+  });
+});
+
 describe("a project left while something is on its way", () => {
   /** What the back end was asked about projects, in order. */
   let asked: string[];

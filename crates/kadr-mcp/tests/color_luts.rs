@@ -46,6 +46,23 @@ async fn project_with_one_clip(server: &TestServer) -> u64 {
         .unwrap()
 }
 
+/// Points the LUT of the test's project file from `stored_path` to `new_path`, as
+/// another program would, and opens it again.
+async fn reopen_with_lut_at(server: &TestServer, stored_path: &str, new_path: &str) -> String {
+    let project_path = server.allowed_folder.path().join("edit.kadr");
+    let project_text = fs::read_to_string(&project_path).unwrap();
+    let quoted = |path: &str| serde_json::to_string(path).unwrap();
+    assert!(project_text.contains(&quoted(stored_path)));
+    let changed_text = project_text.replace(&quoted(stored_path), &quoted(new_path));
+    fs::write(&project_path, changed_text).unwrap();
+    server
+        .call_ok(
+            "open_project",
+            json!({ "file_path": text_path(&project_path) }),
+        )
+        .await
+}
+
 /// The middle pixel of the timeline's picture at 0.5 s.
 async fn middle_of_timeline(server: &TestServer) -> [u8; 3] {
     let result = server
@@ -253,22 +270,7 @@ async fn lut_paths_in_a_project_file_are_checked_too() {
 
     // Another program points the LUT outside the allowed folders.
     let secret = write_cube(server.outside_folder.path(), "secret.cube", ALL_GREEN_CUBE);
-    let project_path = server.allowed_folder.path().join("edit.kadr");
-    let project_text = fs::read_to_string(&project_path).unwrap();
-    let quoted = |path: &str| serde_json::to_string(path).unwrap();
-    assert!(project_text.contains(&quoted(&stored_path)));
-    fs::write(
-        &project_path,
-        project_text.replace(&quoted(&stored_path), &quoted(&text_path(&secret))),
-    )
-    .unwrap();
-
-    let opened = server
-        .call_ok(
-            "open_project",
-            json!({ "file_path": text_path(&project_path) }),
-        )
-        .await;
+    let opened = reopen_with_lut_at(&server, &stored_path, &text_path(&secret)).await;
     assert!(
         opened.contains("the colour LUT files of effect"),
         "{opened}"
@@ -314,4 +316,53 @@ async fn lut_paths_in_a_project_file_are_checked_too() {
             .call_ok("cancel_blur", json!({ "task_id": "blur-1" }))
             .await;
     }
+}
+
+/// The apps keep Kadr's own looks in their own folder (decision record 0158).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_of_kadrs_own_is_used_wherever_its_file_is() {
+    let server = TestServer::start().await;
+    let clip = project_with_one_clip(&server).await;
+    let green = write_cube(server.allowed_folder.path(), "green.cube", ALL_GREEN_CUBE);
+    let applied = json_details(
+        &server
+            .call_ok(
+                "add_color_lut",
+                json!({ "clip_id": clip, "lut_file_path": text_path(&green) }),
+            )
+            .await,
+    );
+    let lut = only_color_lut(&applied);
+    let stored_path = lut["lut_file_path"].as_str().unwrap().to_string();
+    let look = write_cube(
+        server.outside_folder.path(),
+        "kadr-look-night.cube",
+        ALL_GREEN_CUBE,
+    );
+    let opened = reopen_with_lut_at(&server, &stored_path, &text_path(&look)).await;
+    assert!(!opened.contains("the colour LUT files"), "{opened}");
+    let [red, green_channel, blue] = middle_of_timeline(&server).await;
+    assert!(
+        green_channel > 200 && red < 60 && blue < 60,
+        "its file is read"
+    );
+
+    // Its strength changes without naming its file; naming it is refused.
+    let changed = json_details(
+        &server
+            .call_ok(
+                "add_color_lut",
+                json!({ "clip_id": clip, "effect_id": lut["effect_id"], "strength": 0.25 }),
+            )
+            .await,
+    );
+    assert_eq!(only_color_lut(&changed)["strength"], 0.25, "{changed}");
+    let error = server
+        .call_error(
+            "add_color_lut",
+            json!({ "clip_id": clip, "effect_id": lut["effect_id"],
+                    "lut_file_path": text_path(&look) }),
+        )
+        .await;
+    assert!(error.contains("outside the folders"), "{error}");
 }

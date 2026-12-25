@@ -5,7 +5,14 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-import { decodeRgbaPicture, decodeSound, decodeWaveform, type Waveform } from "$desktop/api/binaryMessages";
+import {
+  decodeRgbaPicture,
+  decodeRgbaPictures,
+  decodeSound,
+  decodeWaveform,
+  type RgbaPicture,
+  type Waveform,
+} from "$desktop/api/binaryMessages";
 import type {
   AddFoundSoundRequest,
   BlurShapeChoice,
@@ -38,6 +45,7 @@ import type {
   TranscriptionProgress,
   TranscriptionSettings,
 } from "$desktop/api/types";
+import { LOOK_TILES, type ReadyLookId } from "$desktop/color/readyLooks";
 
 /**
  * What an export writes: the video (MP4), its sound alone (MP3, decision
@@ -532,6 +540,19 @@ export function cancelClipStabilization(): Promise<void> {
  */
 export function pickLookFile(): Promise<string | null> {
   return invoke("pick_look_file");
+}
+
+/** Clip `clipId`'s own frame at `timeTicks`, plain and with each of Kadr's looks, in the order of `LOOK_TILES`. */
+export async function getLookTiles(clipId: number, timeTicks: number, openingIdentity: number | null): Promise<RgbaPicture[]> {
+  return decodeRgbaPictures(
+    await invoke<ArrayBuffer>("get_look_tiles", { clipId, timeTicks, openingIdentity }),
+    LOOK_TILES.length,
+  );
+}
+
+/** Gives clip `clipId` one of Kadr's own looks, as one undo step. */
+export function chooseReadyLook(clipId: number, lookId: ReadyLookId, openingIdentity: number | null): Promise<EditResponse> {
+  return invoke("choose_ready_look", { clipId, lookId, openingIdentity });
 }
 
 /** Gives clip `clipId` the colour look of the file `fileName` of the app's `Looks` folder. */

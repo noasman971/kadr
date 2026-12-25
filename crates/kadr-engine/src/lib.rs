@@ -6,6 +6,8 @@
 //! - [`project_files`]: save and open `.kadr` files (atomically);
 //! - [`export`]: render a project to an MP4 file, with progress and cancellation;
 //! - [`color_grading`]: read the `.cube` files of colour LUT effects;
+//! - [`built_in_looks`]: Kadr's own looks, colour LUTs computed here, and
+//!   [`look_tiles`], a clip's own frame with each of them, to choose from;
 //! - [`clip_geometry`]: where a clip's source picture is on the canvas, for
 //!   interfaces drawing on top of the preview;
 //! - [`export_presets`]: the export sizes, and a project scaled to another size;
@@ -60,6 +62,7 @@
 #[cfg(feature = "speech")]
 pub mod automatic_subtitles;
 pub mod beat_analysis;
+pub mod built_in_looks;
 pub mod clip_geometry;
 mod clip_sound;
 pub mod color_grading;
@@ -67,6 +70,7 @@ pub mod export;
 pub mod export_presets;
 pub mod fonts;
 mod frame_reading;
+pub mod look_tiles;
 pub mod loudness;
 pub mod media_overview;
 pub mod overview_cache;

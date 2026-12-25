@@ -17,6 +17,7 @@
   import Icon from "../../ui/Icon.svelte";
   import IconButton from "../../ui/IconButton.svelte";
   import NumberField from "../../ui/NumberField.svelte";
+  import CopyToClipsButton from "./CopyToClipsButton.svelte";
 
   interface Props {
     clip: ClipView;
@@ -130,6 +131,7 @@
     </label>
   {/if}
   <p class="hint">{t("compositing.fillHint")}</p>
+  <CopyToClipsButton {clipId} setting="background" {openingIdentity} />
   {/if}
 </section>
 

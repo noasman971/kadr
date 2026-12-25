@@ -11,7 +11,8 @@
 //! again only when its modification time or length changes, so a look exported
 //! again from a grading tool shows on the next preview frame. A file that has gone
 //! missing or cannot be read is **skipped**: the clip is drawn without its look and
-//! the export report says so. It never stops an export.
+//! the export report says so. It never stops an export. One of Kadr's own looks is
+//! never missing: its table is computed ([`crate::built_in_looks`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -24,6 +25,8 @@ use kadr_core::project::Project;
 pub use kadr_render::color_lookup_table::{
     ColorLookupTable, CubeFileError, LookupTableShape, MAXIMUM_COLOR_LUTS_PER_LAYER,
 };
+
+use crate::built_in_looks::ReadyLook;
 
 /// The largest `.cube` file read. A 65 × 65 × 65 table (the largest size read)
 /// written with ten digits per number weighs about 11 MB; anything much larger is
@@ -94,7 +97,8 @@ impl ColorTableSummary {
     }
 }
 
-/// Reads and parses the `.cube` file at `file_path`.
+/// Reads and parses the `.cube` file at `file_path`. A missing file named like one of
+/// Kadr's own looks gives that look: Kadr can compute it anywhere.
 ///
 /// Files larger than [`MAXIMUM_CUBE_FILE_SIZE_IN_BYTES`] are refused before being
 /// read. Text that is not valid UTF-8 is read with replacement characters (a title
@@ -105,6 +109,16 @@ impl ColorTableSummary {
 /// [`ColorTableError::CannotRead`] when the file cannot be read or is too large,
 /// [`ColorTableError::InvalidContent`] when it is not a table Kadr reads.
 pub fn load_color_lookup_table(file_path: &Path) -> Result<Arc<ColorLookupTable>, ColorTableError> {
+    if let Some(ready_look) = ReadyLook::of_file(file_path)
+        && !file_path.exists()
+    {
+        return ready_look
+            .table()
+            .map_err(|source| ColorTableError::InvalidContent {
+                file_path: file_path.to_path_buf(),
+                source,
+            });
+    }
     let cannot_read = |reason: String| ColorTableError::CannotRead {
         file_path: file_path.to_path_buf(),
         reason,
@@ -286,6 +300,22 @@ mod tests {
         assert!(matches!(error, ColorTableError::CannotRead { .. }));
         assert_eq!(error.file_path(), file_path);
         assert!(error.to_string().contains("gone.cube"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_file_of_a_ready_look_is_computed_and_one_that_is_there_is_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let file_path = folder.path().join("kadr-look-night.cube");
+
+        let table = load_color_lookup_table(&file_path).unwrap();
+        assert_eq!(
+            table.fingerprint(),
+            ReadyLook::Night.table().unwrap().fingerprint()
+        );
+
+        fs::write(&file_path, INVERTING_CUBE).unwrap();
+        let table = load_color_lookup_table(&file_path).unwrap();
+        assert_eq!(table.title(), Some("Invert"));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 // The mobile picture tool (phase 9n, decision record 0153): *Picture*, with a
 // clip selected, opens a sheet on its colour (four sliders first, the rest
-// under *Advanced*), a colour look from a `.cube` file, its frame (mirror, a
+// under *Advanced*), a colour look (one of Kadr's own, decision record 0158, or a
+// `.cube` file), its frame (mirror, a
 // quarter turn, crop by dragging the picture's edges on the preview), the
 // background behind it, a chroma key, its blend mode and its stabilisation.
 // With the sheet closed, a selected clip is moved with one finger on the
@@ -18,12 +19,17 @@ import type {
   ClipOverlay,
   ClipView,
   ColorSettings,
+  CopiedSetting,
   CropView,
+  EditNotice,
   EditRequest,
   EditResponse,
   ProjectView,
   StabilizationEvent,
 } from "$desktop/api/types";
+import { LookTileLoader, lookTilesWanted } from "$desktop/color/lookTiles";
+import { NO_LOOK, chosenTileOf, copiedMessageKey, hasOtherClipsToChange, type LookTileId } from "$desktop/color/readyLooks";
+import type { RgbaPicture } from "$desktop/api/binaryMessages";
 import { changedValues, pictureValuesAt } from "$desktop/preview/pictureGestures";
 
 import * as backend from "../api/editorBackend";
@@ -32,7 +38,7 @@ import { clipOfView } from "../editing/cutMarks";
 import { frameRateOf } from "../editing/mainTrack";
 import { overlayOf } from "../editing/overlayLanes";
 import { cropChanges } from "../editing/pictureSettings";
-import { describeEditorFailure, translate } from "../i18n/translate";
+import { describeEditorFailure, translate, translateDesktopText } from "../i18n/translate";
 
 /** What the tool needs of the editor. */
 export interface PictureToolHost {
@@ -41,9 +47,13 @@ export interface PictureToolHost {
   readonly selectedClipId: number | null;
   notice: string | null;
   failure: string | null;
+  /** Says `words` about the last step, with an Undo for that step only. */
+  sayWithUndo(words: string): void;
   pause(): void;
   seek(ticks: number): void;
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
+  /** The same; answers what the back end notes about it, `null` when it was refused. */
+  editForNotices(request: EditRequest, openingIdentity: number | null): Promise<EditNotice[] | null>;
   /** Sends the edit made of the view as the edits asked before it left it. */
   editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null): Promise<number[]>;
   sendChange(change: () => Promise<EditResponse | null>): Promise<number[]>;
@@ -56,6 +66,9 @@ export interface PictureToolHost {
 /** The sheet's parts, in the order its chips show them. */
 export const PICTURE_TABS = ["color", "look", "frame", "background", "key", "blend", "steady"] as const;
 export type PictureTab = (typeof PICTURE_TABS)[number];
+
+/** The parts whose settings can go to the other clips. */
+const COPIED_TABS: Partial<Record<PictureTab, CopiedSetting>> = { color: "color", look: "look", background: "background" };
 
 /**
  * closed: no sheet; sheet: the sheet is open; cropping: the sheet made way
@@ -93,7 +106,16 @@ export class PictureTool {
   overlay = $state<ClipOverlay | null>(null);
   /** The running stabilisation; `null` when none runs. */
   steadying = $state<SteadyingProgress | null>(null);
+  /** The clip's frame without a look, then with each of Kadr's; `null` until they are there. */
+  lookPictures = $state.raw<RgbaPicture[] | null>(null);
+  /** The first of them are on their way: a large video's frame takes a moment. */
+  areLookPicturesComing = $state(false);
 
+  private readonly lookTiles = new LookTileLoader(
+    (wanted) => backend.getLookTiles(wanted.clipId, wanted.timeTicks, wanted.openingIdentity),
+    (pictures) => (this.lookPictures = pictures),
+    (areComing) => (this.areLookPicturesComing = areComing),
+  );
   private openingIdentity: number | null = null;
   /** Bumped by every overlay asked: older answers are dropped. */
   private overlayNumber = 0;
@@ -182,12 +204,79 @@ export class PictureTool {
     await this.change((clipId) => ({ type: "setClipColor", clipId, changes }));
   }
 
-  /** Removes the colour adjustment, the look, the sharpening and the vignette. */
+  /** Removes the colour adjustment, the sharpening and the vignette; the look stays. */
   async resetColor(): Promise<void> {
     await this.change((clipId) => ({ type: "resetClipColor", clipId }));
   }
 
+  /**
+   * What the shown part can give the other clips of the video; `null` when it has
+   * nothing to give, there is no other clip, or the clip is laid over the video:
+   * the button says *the video*, and those over it keep their own looks.
+   */
+  get copiedSetting(): CopiedSetting | null {
+    const clip = this.clip;
+    if (!clip || this.isOnOverlay || !hasOtherClipsToChange(this.host.view, clip.id)) {
+      return null;
+    }
+    return COPIED_TABS[this.tab] ?? null;
+  }
+
+  /** The other clips of the video become like this one for the shown part's settings (one undo step). */
+  async copyToOtherClips(): Promise<void> {
+    const { clipId, copiedSetting: setting } = this;
+    if (clipId === null || !setting) {
+      return;
+    }
+    const notices = await this.host.editForNotices({ type: "copySettingsToClips", clipId, setting }, this.openingIdentity);
+    for (const notice of notices ?? []) {
+      if (notice.type !== "settingsCopied") {
+        continue;
+      }
+      const words = translateDesktopText(copiedMessageKey(notice), { count: notice.clipCount });
+      if (notice.changedClipCount > 0) {
+        this.host.sayWithUndo(words);
+      } else {
+        this.host.notice = words;
+      }
+    }
+  }
+
   // Look.
+
+  /** The look part is shown: its tiles follow the clip and the playhead, once it rests. */
+  followLookTiles(): void {
+    const { clip } = this;
+    const { view } = this.host;
+    if (view && clip) {
+      this.lookTiles.want(lookTilesWanted(view, clip, this.host.playheadTicks));
+    }
+  }
+
+  /** The look part is no longer shown. */
+  leaveLookTiles(): void {
+    this.lookTiles.stop();
+  }
+
+  /**
+   * Gives the clip the look of a tile, or none. The look it has is read once the
+   * changes asked before are answered: of two quick taps, the last one counts.
+   */
+  async chooseLookTile(tile: LookTileId): Promise<void> {
+    const { clipId, openingIdentity } = this;
+    if (clipId === null || !this.clip) {
+      return;
+    }
+    if (tile === NO_LOOK) {
+      await this.changeInTurn((clip) => (clip.colorLut ? { type: "removeClipLut", clipId } : null));
+      return;
+    }
+    await this.host.sendChange(async () => {
+      const { view } = this.host;
+      const clip = view?.openingIdentity === openingIdentity ? clipOfView(view, clipId) : undefined;
+      return clip && chosenTileOf(clip.colorLut) !== tile ? backend.chooseReadyLook(clipId, tile, openingIdentity) : null;
+    });
+  }
 
   /**
    * Gives the clip a `.cube` look: `fileName` of the app's looks, or one chosen
@@ -217,10 +306,6 @@ export class PictureTool {
 
   async setLookStrength(strength: number): Promise<void> {
     await this.change((clipId) => ({ type: "setClipLut", clipId, changes: { strength } }));
-  }
-
-  async removeLook(): Promise<void> {
-    await this.change((clipId) => ({ type: "removeClipLut", clipId }));
   }
 
   // Frame.
@@ -414,6 +499,7 @@ export class PictureTool {
     this.openingIdentity = null;
     this.overlay = null;
     this.steadying = null;
+    this.lookTiles.forget();
   }
 
   /** A new view: the sheet closes when its clip is gone (deleted, or another opening shown). */
@@ -431,9 +517,10 @@ export class PictureTool {
 
   /**
    * Sends a change counted from what the clip shows once the changes asked
-   * before it are made: two quick taps on *Turn* turn it twice.
+   * before it are made: two quick taps on *Turn* turn it twice. Nothing is sent
+   * when `requestFor` answers `null`.
    */
-  private async changeInTurn(requestFor: (clip: ClipView) => EditRequest): Promise<void> {
+  private async changeInTurn(requestFor: (clip: ClipView) => EditRequest | null): Promise<void> {
     const { clipId, openingIdentity } = this;
     if (clipId !== null && this.clip) {
       await this.host.editInTurn((view) => {

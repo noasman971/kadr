@@ -190,6 +190,8 @@ fn start() -> Result<(), tauri::Error> {
             picture_commands::start_clip_stabilization,
             picture_commands::cancel_clip_stabilization,
             picture_commands::choose_clip_lut_file,
+            picture_commands::get_look_tiles,
+            picture_commands::choose_ready_look,
             picture_commands::pick_look_file,
             picture_commands::replace_clip_video,
             picture_commands::pick_clip_color,

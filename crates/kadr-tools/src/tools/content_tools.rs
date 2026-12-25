@@ -18,6 +18,7 @@ use kadr_core::text_animation::TextAnimationSet;
 use kadr_core::text_style::TextStyleChanges;
 use kadr_core::time::Timestamp;
 use kadr_core::timeline::{Track, TrackKind};
+use kadr_engine::built_in_looks::ReadyLook;
 use kadr_engine::color_grading::{ColorTableSummary, load_color_lookup_table};
 use kadr_engine::text_templates::{
     TextTemplate, is_at_a_default_place, set_text_animations, text_template_named,
@@ -703,7 +704,9 @@ DaVinci Resolve, Premiere and most grading tools; 3D or 1D). It applies after th
 adjustments (exposure, contrast, saturation, temperature), whatever their order. strength mixes \
 the look with the picture: 0 unchanged, 1 the full look. A clip uses one LUT: give effect_id to \
 change its file or strength instead of adding another (see get_clip). Find .cube files with \
-find_media_files and {\"kind\": \"color_lut\"}; remove a LUT with remove_effect. Check with \
+find_media_files and {\"kind\": \"color_lut\"}; remove a LUT with remove_effect. A clip may \
+already have one of Kadr's own looks, chosen in the app (a file named kadr-look-….cube): change \
+its strength with effect_id, without lut_file_path. Check with \
 get_frame without clip_id (a clip's own pictures are shown before colour). \
 Example: {\"clip_id\": 3, \"lut_file_path\": \"C:\\\\Users\\\\sam\\\\LUTs\\\\teal_orange.cube\", \
 \"strength\": 0.7}";
@@ -745,6 +748,10 @@ fn add_color_lut(
     };
     let file_path = match (requested_file, &replaced) {
         (Some(file_path), _) => file_path,
+        // One of Kadr's own looks stays where the app put it.
+        (None, Some((_, color_lut))) if ReadyLook::of_file(&color_lut.file_path).is_some() => {
+            color_lut.file_path.clone()
+        }
         (None, Some((_, color_lut))) => checked_color_lut_file(toolbox, &color_lut.file_path)?,
         (None, None) => {
             return Err(ToolError::new(

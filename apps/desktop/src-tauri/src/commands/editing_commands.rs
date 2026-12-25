@@ -3,6 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use kadr_app_backend::ready_looks::{
+    LOOKS_FOLDER_NAME, give_ready_look, keep_look_file, ready_look_named,
+};
 use kadr_core::ids::{ClipId, MediaAssetId, TrackId};
 use kadr_core::media_asset::MediaAssetDescription;
 use kadr_core::timeline::TrackKind;
@@ -129,6 +132,34 @@ pub async fn choose_clip_lut_file(
         open_project.check_shown_opening(opening_identity)?;
         let outcome = open_project
             .edit(|session, adopts_format| apply_edit_request(session, adopts_format, &request))?;
+        Ok(EditResponse {
+            view: open_project.view(),
+            outcome,
+        })
+    })
+}
+
+/// Gives the clip one of Kadr's own looks as one undo step, writing its file into
+/// the app's looks folder the first time. Only in the project of
+/// `opening_identity`, like every edit.
+#[tauri::command]
+pub async fn choose_ready_look(
+    state: State<'_, AppState>,
+    clip_id: ClipId,
+    look_id: String,
+    opening_identity: Option<u64>,
+) -> CommandResult<EditResponse> {
+    state.with_open_project(|open_project| open_project.check_shown_opening(opening_identity))?;
+    let look = ready_look_named(&look_id)?;
+    let looks_folder = state.configuration_folder.join(LOOKS_FOLDER_NAME);
+    let folder = looks_folder.clone();
+    tauri::async_runtime::spawn_blocking(move || keep_look_file(look, &folder))
+        .await
+        .map_err(CommandError::internal)?;
+    state.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
+        let outcome = open_project
+            .edit(|session, _| give_ready_look(session, clip_id, look, &looks_folder))?;
         Ok(EditResponse {
             view: open_project.view(),
             outcome,

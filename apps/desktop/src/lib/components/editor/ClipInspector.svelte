@@ -1,6 +1,6 @@
 <!--
   The settings of one selected clip (docs/ux.md, "Adjust a clip"): picture (with
-  the mirror), sound, speed, colour (with a colour LUT), transitions, the moment a
+  the mirror), sound, speed, colour (with the looks), transitions, the moment a
   freeze frame holds and text, each shown only for the
   clips it applies to, each with a Reset. Position, scale, rotation, opacity and
   volume can be animated with keyframes (`AnimatableField`). Every finished
@@ -11,7 +11,6 @@
   another tab is shown.
 -->
 <script lang="ts">
-  import { open } from "@tauri-apps/plugin-dialog";
   import { tick, untrack } from "svelte";
 
   import type { ClipView, ColorSettings, CropView, EditRequest, TextAlignment, TextSettings } from "../../api/types";
@@ -29,7 +28,9 @@
   import AnimatableField from "./AnimatableField.svelte";
   import BlurInspector from "./BlurInspector.svelte";
   import CompositingInspector from "./CompositingInspector.svelte";
+  import CopyToClipsButton from "./CopyToClipsButton.svelte";
   import FontSelect from "./FontSelect.svelte";
+  import LookInspector from "./LookInspector.svelte";
   import StabilizationInspector from "./StabilizationInspector.svelte";
   import SoundInspector from "./SoundInspector.svelte";
   import SpeedInspector from "./SpeedInspector.svelte";
@@ -176,10 +177,8 @@
     }
   }
   const colorSettings: ColorSettings = $derived(colorSettingsOf(clip));
-  /** Whether any colour setting is on (Reset turns them all off). */
-  const isColorTouched = $derived(
-    clip.colorAdjustment !== null || clip.colorLut !== null || clip.sharpen !== null || clip.vignette !== null,
-  );
+  /** Whether any colour setting is on (Reset turns them all off, and leaves the look). */
+  const isColorTouched = $derived(clip.colorAdjustment !== null || clip.sharpen !== null || clip.vignette !== null);
 
   let textArea: HTMLTextAreaElement | undefined = $state();
   let draftText = $state("");
@@ -231,28 +230,6 @@
   function setColor(changes: Partial<ColorSettings>): void {
     if (currentClip()) {
       edit({ type: "setClipColor", clipId, changes });
-    }
-  }
-
-  /** Asks for a `.cube` file; the back end reads it before the clip takes its look. */
-  async function chooseLutFile(): Promise<void> {
-    const current = currentClip()?.colorLut;
-    const file = await open({
-      title: t("dialog.chooseLut"),
-      multiple: false,
-      directory: false,
-      defaultPath: current && !current.isMissing ? current.filePath : undefined,
-      filters: [{ name: t("dialog.lutFiles"), extensions: ["cube"] }],
-    });
-    // The clip may have been deleted while the dialog was open.
-    if (typeof file === "string" && currentClip()) {
-      await editor.chooseLutFile(clipId, file, openingIdentity);
-    }
-  }
-
-  function setLutStrength(percent: number): void {
-    if (currentClip()?.colorLut) {
-      edit({ type: "setClipLut", clipId, changes: { strength: percent / 100 } });
     }
   }
 
@@ -422,6 +399,7 @@
 
 <div class="tab-page" role="tabpanel" hidden={shownTab !== "color"}>
 {#if hasColor}
+  <LookInspector {clip} isShown={shownTab === "color"} />
   <section class="section">
     <div class="section-head">
       <h3>{t("inspector.color")}</h3>
@@ -443,38 +421,7 @@
     {#if clip.vignette}
       <NumberField label={t("inspector.vignetteSoftness")} unit="%" min={0} max={100} value={colorSettings.vignetteSoftness * 100} onCommit={(value) => setColor({ vignetteSoftness: value / 100 })} />
     {/if}
-    <div class="lut-row">
-      <span class="lut-label">{t("inspector.lut")}</span>
-      {#if clip.colorLut}
-        <span class="lut-name" title={clip.colorLut.filePath}>{clip.colorLut.fileName}</span>
-        <IconButton size="small" label={t("inspector.lutChange")} onclick={() => void chooseLutFile()}>
-          <Icon name="folderOpen" size={14} />
-        </IconButton>
-        <IconButton size="small" label={t("inspector.lutRemove")} onclick={() => edit({ type: "removeClipLut", clipId })}>
-          <Icon name="trash" size={14} />
-        </IconButton>
-      {:else}
-        <Button onclick={() => void chooseLutFile()}><Icon name="palette" size={14} />{t("inspector.lutChoose")}</Button>
-      {/if}
-    </div>
-    {#if clip.colorLut}
-      {#if clip.colorLut.isMissing}
-        <p class="hint lut-missing"><Icon name="alert" size={12} />{t("inspector.lutMissing", { name: quoted(clip.colorLut.fileName) })}</p>
-      {/if}
-      <NumberField label={t("inspector.lutStrength")} unit="%" min={0} max={100} value={clip.colorLut.strength * 100} onCommit={setLutStrength} />
-      <input
-        class="slider"
-        type="range"
-        min="0"
-        max="100"
-        step="1"
-        aria-label={t("inspector.lutStrength")}
-        value={clip.colorLut.strength * 100}
-        onchange={(event) => setLutStrength(Number(event.currentTarget.value))}
-      />
-    {:else}
-      <p class="hint">{t("inspector.lutHint")}</p>
-    {/if}
+    <CopyToClipsButton {clipId} setting="color" {openingIdentity} />
   </section>
 {/if}
 
@@ -615,34 +562,6 @@
     flex-direction: column;
     gap: var(--space-2);
     padding-top: var(--space-2);
-  }
-  .slider {
-    width: 100%;
-    accent-color: var(--color-accent);
-  }
-  .lut-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-    font-size: var(--font-size-sm);
-  }
-  .lut-label {
-    color: var(--color-text-secondary);
-  }
-  .lut-name {
-    flex: 1;
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    text-align: right;
-  }
-  .lut-missing {
-    display: flex;
-    gap: var(--space-1);
-    align-items: flex-start;
-    color: var(--color-warning);
   }
   .segmented {
     display: flex;

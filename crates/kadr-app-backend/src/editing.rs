@@ -31,6 +31,7 @@ mod blur_settings;
 mod clip_operations;
 mod clip_settings;
 mod compositing;
+mod copied_settings;
 mod cut_transitions;
 mod found_sounds;
 mod keyframes;
@@ -60,6 +61,7 @@ pub use clip_settings::{
 pub use compositing::{
     BackgroundFillChanges, BackgroundFillKindChoice, BlendModeChoice, ChromaKeyChanges,
 };
+pub use copied_settings::CopiedSetting;
 pub(crate) use cut_transitions::LongestTransitions;
 pub use found_sounds::{FoundSoundLength, add_found_sound, start_still_in_video};
 pub use keyframes::KeyframeCurve;
@@ -446,7 +448,8 @@ pub enum EditRequest {
         /// The settings to change.
         changes: ColorChanges,
     },
-    /// Removes a clip's colour adjustment, colour LUT, sharpening and vignette.
+    /// Removes a clip's colour adjustment, sharpening and vignette. Its look (a
+    /// colour LUT) stays: `RemoveClipLut` takes it away.
     ResetClipColor {
         /// The clip.
         clip_id: ClipId,
@@ -494,6 +497,14 @@ pub enum EditRequest {
     RemoveClipLut {
         /// The clip.
         clip_id: ClipId,
+    },
+    /// Gives the other clips of the clip's track that show a video or a picture its
+    /// colours, its look or its background: the same as this clip, one undo step.
+    CopySettingsToClips {
+        /// The clip to be like.
+        clip_id: ClipId,
+        /// What is given.
+        setting: CopiedSetting,
     },
     /// Changes a title's words or style: the settings given change, the others
     /// keep the value they have in the project when the request is applied.
@@ -981,6 +992,16 @@ pub enum EditNotice {
         /// How many cues went.
         cue_count: usize,
     },
+    /// The other clips of a track became like one of them for a setting.
+    SettingsCopied {
+        /// What they were given.
+        setting: CopiedSetting,
+        /// How many there are besides that clip.
+        clip_count: usize,
+        /// How many of them were not like it already: with none, no step was
+        /// recorded, and there is nothing to undo.
+        changed_clip_count: usize,
+    },
     /// Subtitles were made from the speech.
     SubtitlesTranscribed {
         /// How many cues were added (none when no speech was found).
@@ -1276,6 +1297,9 @@ pub fn apply_edit_request(
             clip_settings::set_clip_lut(session, *clip_id, changes)
         }
         EditRequest::RemoveClipLut { clip_id } => clip_settings::remove_clip_lut(session, *clip_id),
+        EditRequest::CopySettingsToClips { clip_id, setting } => {
+            copied_settings::copy_settings_to_clips(session, *clip_id, *setting)
+        }
         EditRequest::SetClipText { clip_id, changes } => {
             clip_settings::set_clip_text(session, *clip_id, changes)
         }
@@ -3335,7 +3359,7 @@ mod tests {
     }
 
     #[test]
-    fn resetting_the_colour_also_removes_the_lut() {
+    fn resetting_the_colour_leaves_the_look() {
         let (mut session, clip_ids) = arranged_session();
         let clip_id = clip_ids[0];
         apply(&mut session, choose_lut(clip_id, "C:/looks/film.cube")).unwrap();
@@ -3350,10 +3374,22 @@ mod tests {
             },
         )
         .unwrap();
+        apply(
+            &mut session,
+            EditRequest::SetClipColor {
+                clip_id,
+                changes: ColorChanges {
+                    vignette: Some(0.5),
+                    ..ColorChanges::default()
+                },
+            },
+        )
+        .unwrap();
         apply(&mut session, EditRequest::ResetClipColor { clip_id }).unwrap();
-        assert!(clip_of(&session, clip_id).effects.is_empty());
+        assert_eq!(clip_of(&session, clip_id).effects.len(), 1);
+        assert!(color_lut_of(&session, clip_id).is_some());
         session.undo().unwrap();
-        assert_eq!(clip_of(&session, clip_id).effects.len(), 2, "one undo step");
+        assert_eq!(clip_of(&session, clip_id).effects.len(), 3, "one undo step");
     }
 
     #[test]
@@ -4729,6 +4765,7 @@ mod tests {
             r#"{ "type": "removeClipChromaKey", "clipId": 2 }"#,
             r#"{ "type": "setClipLut", "clipId": 2, "changes": { "strength": 0.5 } }"#,
             r#"{ "type": "removeClipLut", "clipId": 2 }"#,
+            r#"{ "type": "copySettingsToClips", "clipId": 2, "setting": "background" }"#,
             r##"{ "type": "setClipText", "clipId": 2, "changes": { "text": "Hi", "fontFamily": "Inter", "fontSize": 64, "color": "#ffffffff", "alignment": "center" } }"##,
             r#"{ "type": "setClipText", "clipId": 2, "changes": { "alignment": "right" } }"#,
             r#"{ "type": "addTitle", "startTicks": 0, "text": "Title", "style": "bigWord" }"#,

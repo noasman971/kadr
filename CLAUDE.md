@@ -1372,3 +1372,19 @@ Details: [docs/architecture.md](docs/architecture.md).
   `grep -E 'a|b'`, or a test's output silently disappears.
 - A session's scratchpad is shared by all the agents it starts: each works in a folder of
   its own there.
+- **Ready looks** (decision 0158) are recognised by their file's name,
+  `kadr-look-<id>.cube`: never change the id or the figures of a released look, give a
+  better version a new id. The apps' list is `apps/desktop/src/lib/color/readyLooks.ts`.
+  Look at the example `look_contact_sheet` after a change.
+- **Look tiles** show the clip's exact frame with its blurs, from the proxy when it is
+  ready: never the closest keyframe, or a hidden face shows beside its blur. The project's
+  view does not say where a tracked blur's box is on each frame: a picture the front end
+  keeps of a blurred clip depends on the view's `revision`.
+- An edit that records nothing must not offer *Undo*: `undoActionFor` takes the last step
+  for the one just made, and would undo the change before. Have the back end say how much
+  changed (`changedClipCount`).
+- A choice compared with what the clip has (a tile already chosen) is compared inside the
+  queue (`applyChange`, `sendChange`, `editInTurn`), once the edits before it are
+  answered: compared at the click, the second of two quick clicks was dropped.
+- On the phone, a button in a notice must be above an open sheet's backdrop
+  (`EditorNotice.svelte`, `.over-sheets`), or the touch closes the sheet instead.
