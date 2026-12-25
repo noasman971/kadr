@@ -33,11 +33,17 @@ change was kept only if a measure showed its gain.
 
 ### Play after a pause (`playback/soundPlayer.ts`)
 
-`stop()` leaves the output running, and `rest()`, 15 s later, suspends it. `rest()` comes at
-once when the page is hidden or the project closed. An output kept awake has shown that its
-clock moves: Play then waits only for the sound itself. A context just created, or one that
-rested, is still waited for (a new context's clock stands still, then jumps, decision
+`stop()` leaves the output running, and `rest()`, 15 s later, suspends it. The 15 s count from
+the pause: every touch of the timeline pauses again, and changes nothing to them. `rest()`
+comes at once when the page is hidden or the project closed. An output kept awake has shown
+that its clock moves: Play then waits only for the sound itself. A context just created, or
+one that rested, is still waited for (a new context's clock stands still, then jumps, decision
 record 0049).
+
+Only an output that works is kept awake. One whose clock has stopped, or that did not start,
+rests at once, and one whose clock stood still during the pause, or that the phone put to
+rest itself, is rested and opened again by the next Play: awake as it was, it would play
+nothing.
 
 ### The touch timeline (`EditorTimeline.svelte`, `editing/visibleClips.ts`)
 
@@ -79,18 +85,23 @@ the API 36 one, whose codecs are Android's own, on the computer's processor.
 | What | Before | After | Times quicker |
 |---|---|---|---|
 | Play after 6 s of pause, the output alone (emulator's Chrome, 8 of each) | 59 to 236 ms (93 in the middle) | 0.8 to 1.8 ms | the wait is gone |
+| Play after about 2 s of pause, the output alone (Edge on the computer, 10 of each) | 83 to 257 ms (126 in the middle) | 0.7 to 1.1 ms | the wait is gone |
 | One movement of the timeline, 3 clips (Edge on the computer, 4 runs of 240) | 0.5 to 0.7 ms | 0.3 to 0.4 ms | 1.3 to 2 |
 | The same, 40 clips and 100 cues | 0.9 to 1.1 ms | 0.3 to 0.4 ms | 2.5 to 3 |
 | The same, 40 clips and 800 cues | 1.4 to 1.5 ms | 0.4 ms | 3.5 to 3.8 |
 | The same, 300 clips and 800 cues | 11.6 to 11.7 ms | 0.4 to 0.5 ms | 23 to 29 |
-| Writing a 1080p picture for an encoder (computer) | 1.7 to 2.9 ms | 0.20 to 0.45 ms | 6 to 13 |
-| Reading its colours, side by side (computer) | 0.57 to 1.03 ms | 0.48 to 0.83 ms | 1.2 to 1.5 |
+| Writing a 1080p picture for an encoder (computer, 72 turns) | 2.5 to 3.1 ms in the middle | 0.35 to 0.37 ms | about 7 (2 to 33), always quicker |
+| Reading its colours, side by side (computer, 48 turns) | 0.74 to 1.01 ms in the middle | 0.63 to 0.72 ms | 1.15 to 1.5, slower in 9 turns |
 | *Not kept:* 30 s of AAC, 16 frames ahead (emulator, 9 turns) | 6.0 s | 5.7 s | 1.1 (0.7 to 1.4) |
 | *Not kept:* 30 s of MP3, 16 frames ahead | 4.6 s | 4.6 s | 0.9 (0.8 to 1.2) |
 | *Not kept:* 20 s of 360p video written, waiting for the free buffer (emulator, 3 turns) | 8.6 to 15.2 s | 9.0 to 15.5 s | none seen |
 
-Encoding itself hides the gain of the copies on the emulator: a 4 s 1080p video took 4 to
-22 s to write there, old and new alike.
+**No gain was seen on a whole file.** Writing a 4 s 1080p video on the emulator took 2.4 to
+10.7 s with the old program and 3.5 to 22.5 s with new ones, on a computer at 100 % load. Most
+of the new turns also held the wait for the free buffer that was not kept; the program as it
+is ran once, 3.6 s against 2.4 s for the old one beside it. Only the copy itself is proved
+quicker, by about 2.5 ms a picture on the computer: encoding covers it there. The log line of
+an export on the owner's phone is what will tell.
 
 The timeline's canvas is the same to the pixel in nine states (slides, selections, other
 sizes, other projects), and so are the pictures and sound of the videos and proxies written
@@ -104,4 +115,7 @@ on the emulator by the old and the new program, at 1080p and at 360p.
   one shown: `$state.raw` would not see it.
 - A colour of the timeline read through `themeValue` never changes while the app runs. A
   light look would have to forget them.
-- The phone's audio stays awake up to 15 s after a pause.
+- The phone's audio stays awake for 15 s after a pause, whatever is touched meanwhile, unless
+  Play comes first.
+- Every pause goes through `SoundPlayer.stop()`, many times in a row: what it plans must not
+  depend on being the last call.
