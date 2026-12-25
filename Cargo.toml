@@ -87,7 +87,8 @@ sha2 = { version = "0.11.2", default-features = false }
 thiserror = "2.0.21"
 tokio = "1.54.1"
 tracing = "0.1.44"
-# Downloads a speech model on demand: the only network access in Kadr (decision record 0057).
+# The only network access in Kadr: a speech model, on demand (decision record 0057), and the
+# search for music and sound effects (0156).
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 # whisper.cpp, for speech recognition on the computer (decision record 0057). Needs CMake.
 whisper-rs = "0.16.0"

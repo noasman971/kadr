@@ -1,0 +1,29 @@
+{
+ "files": [
+  {
+   "name": "01 - Limited (lofi).mp3",
+   "source": "original",
+   "format": "VBR MP3",
+   "title": "Limited lofi",
+   "creator": "Someone",
+   "artist": "Someone",
+   "genre": "lofi, triphop",
+   "track": "1",
+   "length": "43.52",
+   "size": "1047744"
+  }
+ ],
+ "metadata": {
+  "identifier": "jamendo-not-for-money",
+  "collection": "jamendo-albums",
+  "creator": "Someone",
+  "licenseurl": "http://creativecommons.org/licenses/by-nc-sa/3.0/",
+  "subject": [
+   "lofi",
+   "sad",
+   "triphop",
+   "Single"
+  ],
+  "title": "Someone - Limited"
+ }
+}
