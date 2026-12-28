@@ -6,7 +6,8 @@
 <script lang="ts">
   import { t, translations } from "../../i18n/i18n.svelte";
   import { ignoreHeldEnter } from "../../sounds/videoLink";
-  import { videoSounds, type TypedLink } from "../../state/videoSounds.svelte";
+  import type { TypedLink } from "../../sounds/videoSounds";
+  import { videoSounds } from "../../state/videoSounds.svelte";
   import { soundSearch } from "../../state/soundSearch.svelte";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";

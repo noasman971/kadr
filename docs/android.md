@@ -1221,6 +1221,50 @@ null)` and `clipMenu.mirror()`
 button does in the page, and answers whether there was a step to go back. DevTools'
 `Input.dispatchTouchEvent` drives the timeline's gestures with real touch events.
 
+### The link of a YouTube video
+
+In the field of *Music and sounds*, the link of a YouTube video takes the search's place:
+a card adds its sound at the playhead, as an MP3 file ([decision
+0162](decisions/0162-the-link-of-a-youtube-video-on-the-phone.md)). `VideoPagePlugin.kt`
+reads the page with [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor);
+`kadr-sounds` (`video_pages.rs`) chooses the sound and receives it, the engine turns it
+into MP3. The state is `state/videoSounds.svelte.ts` over the computer's
+(`$desktop/sounds/videoSounds.ts`), the commands `read_video_link` and `add_video_sound`.
+On a computer, the same app uses yt-dlp, as the desktop one does.
+
+YouTube refuses the sound of about one visit in three, so Kadr reads the page up to five
+times (decision 0162). *Added at the second visit* and *refused at the first one* are both
+ordinary: judge a change here over ten links, never one.
+
+**When YouTube changes** and videos are no longer read, a new version of the library is
+needed. `adb logcat -s Kadr` says which part failed: *a video's page could not be read
+(notUnderstood)*, or *a video's sound could not be added (VideoNotRead) … 403 Forbidden* for
+every link. The files of jitpack.io are pinned by their SHA-256:
+
+1. Change the version in `app/build.gradle.kts`, and run a build: Gradle lists the files it
+   refuses.
+2. Look at those files (`~/.gradle/caches/modules-2/files-2.1/com.github.TeamNewPipe`): the
+   `.pom` and `.module` say what else the library now needs. A new dependency is a question
+   for the owner; its licence is in its own `.pom` or repository, and goes in
+   [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md).
+3. Put their checksums (`sha256sum`) in `gradle/verification-metadata.xml`.
+4. Build the APK and add the sound of a real link on the emulator: R8 removes what it
+   believes unused, so only a release build tells (`app/proguard-rules.pro`).
+
+Checked on the API 36 emulator on 2026-12-28, with the release APK: the sound of a film
+of 2 min 30 was in the timeline 63 s after the button (1.5 s to read the page, 5 to
+receive 2.4 MB, 56 to write the MP3), and one of 15 minutes. The same conversion, run
+alone there, gave an MP3 in step with YouTube's sound (no shift seen, to 0.06 ms). Also
+tried: an address refused, then read again; *Stop* in the middle of the download; the
+links of another site and of a playlist; Android's own *Paste*; the same video a second
+time (half a second, nothing received again); an export, whose sounds were where the
+timeline puts them. The emulator's sound decoder is what takes the time there (LAME
+alone writes 20 s of sound a second): the time on a phone is not known yet.
+
+The plugin's unit tests run on the computer: `.\gradlew.bat
+:app:testUniversalDebugUnitTest`, once an APK has been built (Tauri's CLI writes files that
+Gradle needs).
+
 ### The editor on the emulator
 
 On the API 36 emulator (x86_64, 1080 × 2400, 2026-12-11), driven with touch
@@ -2103,5 +2147,8 @@ model offered first and the thread count.
   gallery checked on Android 9 (an API 28 emulator or phone), a tool that frees
   the space of videos no project uses any more, a release key.
   A mid-range phone should be measured too before it ships.
+- **The licences inside the app**: before an APK is given to others, it must carry Kadr's
+  licence and those of every library in it, with their copyright notices, and show them.
+  [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md) is in the repository only.
 - **Claude on the phone**: a local MCP server cannot be reached from the phone's
   Claude app. The options will be studied and presented to the owner later.

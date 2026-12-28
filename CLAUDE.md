@@ -106,7 +106,7 @@ It is the source of truth for scope, phases and rules.
   magnet and the vibrations, 0149 the blur's zoom. The speed work of 2026-12-24 took
   0075 to 0079 and 0127, the features of the night after 0156 to 0159: both blocks are
   full. 0160 is the export that copies what is not edited, 0161 the sound of a YouTube
-  link: the next record is 0162.
+  link, 0162 the same on the phone: the next record is 0163.
 
 ## Commands
 
@@ -1261,8 +1261,30 @@ Details: [docs/architecture.md](docs/architecture.md).
   `kadr-sounds/src/video_reading.rs`, with `--ignore-config` and `--no-plugin-dirs` kept.
   yt-dlp's Windows program starts a second copy of itself: stop it through
   `RunningProgram`, which ends the whole tree. Its errors are recognised by their words
-  (`meaning_of`), which change with its versions. Tests use the stand-in script of
+  (`meaning_of`), which change with its versions. Tests use the stand-in program of
   `kadr-sounds/tests/support/video_program.rs`, never YouTube.
+- **On the phone, a YouTube link** (decision 0162) is read by NewPipeExtractor, in
+  `VideoPagePlugin.kt`; its state is the desktop's (`$desktop/sounds/videoSounds.ts`, free of
+  packages and Svelte). Its files come from jitpack.io, which could give others under the
+  same name: `gradle/verification-metadata.xml` holds their SHA-256, and a new version
+  changes both (docs/android.md, "The link of a YouTube video"). R8 can break it without a
+  word at build time: only a real link in a release APK tells.
+- **YouTube refuses the sound of about one visit in three** (403 on the address it has just
+  given, measured on 2026-12-28 with NewPipeExtractor and with yt-dlp): each visit is drawn
+  anew, so read the page again (`MOST_READINGS_FOR_A_SOUND`, `MOST_QUICK_RUNS`) before
+  suspecting Android, R8 or the address. Measure such a fault over ten visits, never one.
+- **An APK that stops as it starts** with "no non-static method … getPluginManager" was built
+  without `gen/android/app/proguard-tauri.pro`. Tauri's build script writes that file, and
+  does not run again when a build folder is shared with another checkout:
+  `run-android-trial.ps1` then stops and says what to run.
+- **Tauri's Kotlin `Logger` writes nothing in a release build**, the only one made here: a
+  plugin that must leave a trace calls `android.util.Log` with the tag `Kadr`.
+- `*.googlevideo.com` sends more than about 10 MB asked at once at the pace of listening
+  (31 kB per second instead of 6 MB): ask for pieces (`video_pages.rs`), and measure with a
+  video of a quarter of an hour, since a short one shows nothing. Its addresses are tied to
+  the connection they were given to.
+- **Rust 1.101 and later refuse to start a `.cmd` or `.bat` file** when an argument holds
+  `"`, `%` or `^`: a test's stand-in for a program is compiled with `rustc`, not a script.
 - An addition of a sound is a `SoundLanding` (`sound_search.rs`): a new way of bringing a
   sound into the project starts one, or closing the project would not stop it.
 - A found sound is an ordinary media with `<file>.credit.json` beside it, nothing in the

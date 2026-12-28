@@ -17,6 +17,8 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - The first time, Kadr asks before it downloads yt-dlp and QuickJS from github.com, the free
   programs that read these links. When YouTube changes and a video is no longer read, a
   button updates yt-dlp.
+- On the phone, the same link in the field of *Music* (decision record 0162). Kadr reads it
+  by itself, with the free library NewPipeExtractor: nothing more to download.
 
 ### Added (exports that copy what is not edited)
 

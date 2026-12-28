@@ -44,9 +44,12 @@ asks for them again.
 
 **One run.** `video_reading.rs` runs yt-dlp once per video: it says what the video is,
 then receives the sound, without a JavaScript engine first (5 s for the whole of a
-10-minute video, measured on the laptop). Only when a video is not understood is it run
-again with QuickJS-ng, which took a minute on a busy computer. A live, a video over two hours, a private or
-deleted one is refused before anything is received.
+10-minute video, measured on the laptop). When YouTube refuses the sound it has just given
+the address of, which it does for some of the visits
+([0162](0162-the-link-of-a-youtube-video-on-the-phone.md)), it is run again, three times in
+all. Only then, or when a video is not understood, is it run with QuickJS-ng, which took a
+minute on a busy computer. A live, a video over two hours, a private or deleted one is
+refused before anything is received.
 
 **What yt-dlp is given.** Never what was pasted: only the eleven signs that name the
 video are kept (`video_link.rs`), and the address is written again from them. No

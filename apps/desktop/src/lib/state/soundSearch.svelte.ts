@@ -22,13 +22,14 @@ import {
 import { t } from "../i18n/i18n.svelte";
 import { SoundListener, type Listening } from "../sounds/soundListener";
 import { needsCredit, noSoundResults, SoundSearcher, type SoundResults } from "../sounds/soundSearch";
+import type { VideoSoundAddition } from "../sounds/videoSounds";
 import { editor } from "./editor.svelte";
 import { isSupersededError } from "./errors";
 import { playback, previewGainOf } from "./playback.svelte";
 import { preferences } from "./preferences.svelte";
 import { isStillFollowed, SOUNDS_TOAST_GROUP } from "./soundLanding";
 import { toasts } from "./toasts.svelte";
-import { videoSounds, type VideoSoundAddition } from "./videoSounds.svelte";
+import { videoSounds } from "./videoSounds.svelte";
 
 /** A second click this soon is the end of a double click, not a wish to stop. */
 const DOUBLE_CLICK_IN_MILLISECONDS = 500;

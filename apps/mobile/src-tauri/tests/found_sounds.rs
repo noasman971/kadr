@@ -135,7 +135,7 @@ impl Phone {
             self.app
                 .sound_search
                 .fetch_file(&addition, self.app.backend.as_ref(), on_progress)?;
-        land_sound(&self.app, fetched, &addition)
+        land_sound(&self.app, fetched, addition.landing())
     }
 
     fn opening(&self) -> u64 {

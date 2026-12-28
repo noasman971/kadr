@@ -15,6 +15,7 @@ import {
 } from "$desktop/api/binaryMessages";
 import type {
   AddFoundSoundRequest,
+  AddVideoSoundRequest,
   BlurShapeChoice,
   ClipOverlay,
   CopyChoices,
@@ -46,6 +47,8 @@ import type {
   Transcript,
   TranscriptionProgress,
   TranscriptionSettings,
+  VideoLinkView,
+  VideoSoundProgress,
 } from "$desktop/api/types";
 import { LOOK_TILES, type ReadyLookId } from "$desktop/color/readyLooks";
 
@@ -625,6 +628,24 @@ export function addFoundSound(
   const channel = new Channel<SoundAdditionProgress>();
   channel.onmessage = onProgress;
   return invoke("add_found_sound", { request, onProgress: channel });
+}
+
+/** What the link in `text` leads to; `null` when it is not a YouTube video's. Asks nothing on the internet. */
+export function readVideoLink(text: string): Promise<VideoLinkView | null> {
+  return invoke("read_video_link", { text });
+}
+
+/**
+ * Fetches the sound of a YouTube video, turns it into an MP3 file of the app's
+ * media folder, then puts it on the timeline (one undo step; decision record 0162).
+ */
+export function addVideoSound(
+  request: AddVideoSoundRequest,
+  onProgress: (progress: VideoSoundProgress) => void,
+): Promise<EditResponse> {
+  const channel = new Channel<VideoSoundProgress>();
+  channel.onmessage = onProgress;
+  return invoke("add_video_sound", { request, onProgress: channel });
 }
 
 /** Stops a search, a listening, a sound being added, or all of them. */
