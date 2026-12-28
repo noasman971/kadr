@@ -53,9 +53,9 @@
 //! - `sound_search` and `sound_files` (with the `sound-search` feature): music
 //!   and sound effects looked for on the internet, listened to, fetched and
 //!   added to the project with the credit they ask for (decision record 0156);
-//! - `video_sounds` (with it, not on Android): the sound of a YouTube video whose
-//!   link was given, turned into MP3 and added the same way (decision record
-//!   0161).
+//! - `video_sounds` (with it): the sound of a YouTube video whose link was given,
+//!   read by yt-dlp on a computer and by the app itself on a phone, turned into
+//!   MP3 and added the same way (decision records 0161 and 0162).
 //!
 //! It depends on the engine only, without a media backend of its own: each app
 //! picks its platform's (FFmpeg on a computer, MediaCodec on Android). The
@@ -98,7 +98,7 @@ pub mod text_library;
 pub mod title_overlay;
 pub mod tracking_job;
 pub mod trial_edit;
-#[cfg(all(feature = "sound-search", not(target_os = "android")))]
+#[cfg(feature = "sound-search")]
 pub mod video_sounds;
 pub mod waveforms;
 

@@ -1,8 +1,9 @@
 //! The only file of this crate that opens a connection.
 //!
 //! Kadr asks the sites of [`AllowedHosts`] and nobody else, always in `https`.
-//! (The program that reads a video's link is not Kadr's, and asks YouTube
-//! itself: see `video_reading.rs`.)
+//! (What reads a video's page is not in this crate, and asks YouTube itself: a
+//! program on a computer, see `video_reading.rs`, or the app's own library on a
+//! phone, see `video_pages.rs`.)
 //! It follows redirections itself, four at most, each checked against the same
 //! list: a site that sends the request elsewhere is refused. A request says
 //! which program asks and nothing about the user or their project, and sends
@@ -14,7 +15,8 @@
 //! site is silent.
 //!
 //! A site that says it has too many requests (429, 503) is left alone for as
-//! long as it asks.
+//! long as it asks, unless whoever asks has waits of its own
+//! ([`WebClient::without_rests`]).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -26,7 +28,7 @@ use std::time::{Duration, Instant};
 use ureq::http::{HeaderMap, Response, StatusCode, Uri, header};
 
 /// How Kadr names itself to the sites: the tool and its version only.
-const USER_AGENT: &str = concat!(
+pub const USER_AGENT: &str = concat!(
     "Kadr/",
     env!("CARGO_PKG_VERSION"),
     " (open source video editor)"
@@ -71,6 +73,9 @@ pub(crate) enum WebError {
 pub(crate) enum AllowedHosts {
     /// The sound sites, in `https`.
     SoundSites,
+    /// YouTube's file servers, in `https`, for the sound of a video whose page
+    /// the app read itself.
+    VideoFileServers,
     /// GitHub, in `https`, for the programs that read a video's link.
     #[cfg(not(target_os = "android"))]
     VideoToolSites,
@@ -97,6 +102,11 @@ impl AllowedHosts {
             Self::SoundSites => {
                 scheme == "https" && matches!(port, None | Some(443)) && is_sound_host(&host)
             }
+            Self::VideoFileServers => {
+                scheme == "https"
+                    && matches!(port, None | Some(443))
+                    && host.ends_with(".googlevideo.com")
+            }
             #[cfg(not(target_os = "android"))]
             Self::VideoToolSites => {
                 scheme == "https" && matches!(port, None | Some(443)) && is_video_tool_host(&host)
@@ -111,7 +121,7 @@ impl AllowedHosts {
     /// or its folder on a server that plays them all.
     fn site_at(self, address: &Uri) -> String {
         let name = match self {
-            Self::SoundSites => address.host(),
+            Self::SoundSites | Self::VideoFileServers => address.host(),
             #[cfg(not(target_os = "android"))]
             Self::VideoToolSites => address.host(),
             Self::ThisComputer { .. } => address.path().split('/').nth(1),
@@ -167,6 +177,9 @@ pub(crate) enum ByteRange {
     First(u64),
     /// From this byte to its end.
     From(u64),
+    /// From one byte to another, both included, or to the end when it comes
+    /// before.
+    Between { first: u64, last: u64 },
 }
 
 impl ByteRange {
@@ -175,6 +188,7 @@ impl ByteRange {
             Self::Whole | Self::First(0) | Self::From(0) => None,
             Self::First(count) => Some(format!("bytes=0-{}", count - 1)),
             Self::From(first) => Some(format!("bytes={first}-")),
+            Self::Between { first, last } => Some(format!("bytes={first}-{last}")),
         }
     }
 }
@@ -223,7 +237,8 @@ impl WebAnswer {
 pub(crate) struct WebClient {
     agent: ureq::Agent,
     hosts: AllowedHosts,
-    rests: Arc<SiteRests>,
+    /// None for whoever waits by itself before asking again.
+    rests: Option<Arc<SiteRests>>,
 }
 
 impl WebClient {
@@ -244,7 +259,16 @@ impl WebClient {
         Self {
             agent: config.build().into(),
             hosts,
-            rests: Arc::default(),
+            rests: Some(Arc::default()),
+        }
+    }
+
+    /// Asks a busy site again as soon as it is told to, for whoever waits a
+    /// little longer after each refusal.
+    pub(crate) fn without_rests(self) -> Self {
+        Self {
+            rests: None,
+            ..self
         }
     }
 
@@ -264,7 +288,7 @@ impl WebClient {
         let request = Request {
             agent: self.agent.clone(),
             hosts: self.hosts,
-            rests: Arc::clone(&self.rests),
+            rests: self.rests.clone(),
         };
         let address = address.to_string();
         thread::Builder::new()
@@ -329,7 +353,7 @@ fn receive(messages: &Receiver<Message>, wanted: &dyn Fn() -> bool) -> Result<Me
 struct Request {
     agent: ureq::Agent,
     hosts: AllowedHosts,
-    rests: Arc<SiteRests>,
+    rests: Option<Arc<SiteRests>>,
 }
 
 impl Request {
@@ -382,7 +406,9 @@ impl Request {
                 )));
             }
             let site = self.hosts.site_at(&address);
-            self.rests.check(&site)?;
+            if let Some(rests) = &self.rests {
+                rests.check(&site)?;
+            }
             let response = self.call(&address, range)?;
             let status = response.status();
             if is_redirection(status) {
@@ -391,11 +417,15 @@ impl Request {
             }
             return match status {
                 StatusCode::OK | StatusCode::PARTIAL_CONTENT => {
-                    self.rests.forget(&site);
+                    if let Some(rests) = &self.rests {
+                        rests.forget(&site);
+                    }
                     Ok((head_of(&response)?, response))
                 }
                 StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
-                    self.rests.start(&site, asked_rest(response.headers()));
+                    if let Some(rests) = &self.rests {
+                        rests.start(&site, asked_rest(response.headers()));
+                    }
                     Err(WebError::Busy(format!("{site} answers {status}")))
                 }
                 StatusCode::RANGE_NOT_SATISFIABLE if range != ByteRange::Whole => {
@@ -627,6 +657,37 @@ mod tests {
         ] {
             assert!(!allows(address), "{address}");
         }
+    }
+
+    #[test]
+    fn a_video_s_sound_comes_from_youtube_s_file_servers_only() {
+        let allows =
+            |address: &str| AllowedHosts::VideoFileServers.allow(&address.parse::<Uri>().unwrap());
+        assert!(allows(
+            "https://rr5---sn-cv0tb0xn-jqby.googlevideo.com/videoplayback?itag=140"
+        ));
+        for address in [
+            "http://rr5---sn-x.googlevideo.com/videoplayback",
+            "https://googlevideo.com.example.com/x",
+            "https://notgooglevideo.com/x",
+            "https://rr5.googlevideo.com@example.com/x",
+            "https://rr5.googlevideo.com:8443/x",
+            "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+            "https://archive.org/x",
+        ] {
+            assert!(!allows(address), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_range_names_its_first_and_its_last_byte() {
+        let header = |range: ByteRange| range.header();
+        assert_eq!(header(ByteRange::Whole), None);
+        assert_eq!(header(ByteRange::From(0)), None);
+        assert_eq!(header(ByteRange::From(7)).as_deref(), Some("bytes=7-"));
+        assert_eq!(header(ByteRange::First(9)).as_deref(), Some("bytes=0-8"));
+        let first_nine = ByteRange::Between { first: 0, last: 8 };
+        assert_eq!(header(first_nine).as_deref(), Some("bytes=0-8"));
     }
 
     #[test]
