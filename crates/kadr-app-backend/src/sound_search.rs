@@ -36,8 +36,6 @@ use kadr_sounds::{
 };
 use serde::{Deserialize, Serialize};
 
-#[cfg(not(target_os = "android"))]
-use kadr_sounds::VideoTool;
 pub use kadr_sounds::{SoundProgress, SoundSearchEvent};
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
@@ -45,6 +43,7 @@ use crate::editing::{EditResponse, FoundSoundLength, add_found_sound, start_stil
 use crate::lock_shared;
 use crate::open_project::OpenProject;
 use crate::sound_files::{credit_beside, file_already_there, move_into, remove_sound_file};
+use crate::video_sounds::VideoSource;
 
 /// The most sounds the page may name; past it, a new search forgets the older
 /// ones, whose rows are gone.
@@ -59,10 +58,6 @@ const UNHEARD_END: TimeSpan = TimeSpan::from_milliseconds(100);
 /// of the real sites: checks then need no network.
 #[cfg(debug_assertions)]
 const LOCAL_SITES_VARIABLE: &str = "KADR_SOUND_SITES_PORT";
-
-/// Folder of the programs that read a video's link, inside the cache folder.
-#[cfg(not(target_os = "android"))]
-const VIDEO_TOOL_FOLDER_NAME: &str = "video-tool";
 
 /// A search the page asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -147,10 +142,8 @@ pub struct SoundSearch {
     searches: LatestOnly,
     listenings: LatestOnly,
     pub(crate) additions: RunningAdditions,
-    /// What reads a video's link, and the folder it works in.
-    #[cfg(not(target_os = "android"))]
-    pub(crate) video_tool: VideoTool,
-    #[cfg(not(target_os = "android"))]
+    /// What reads a video's link, if anything can, and the folder it works in.
+    pub(crate) video_source: Option<VideoSource>,
     pub(crate) cache_folder: PathBuf,
     /// The sounds the page was given, by id.
     known_sounds: Mutex<HashMap<String, FoundSound>>,
@@ -170,9 +163,7 @@ impl SoundSearch {
             return Self::on_local_server(cache_folder, port);
         }
         Self {
-            #[cfg(not(target_os = "android"))]
-            video_tool: VideoTool::new(cache_folder.join(VIDEO_TOOL_FOLDER_NAME)),
-            #[cfg(not(target_os = "android"))]
+            video_source: VideoSource::of_this_platform(cache_folder),
             cache_folder: cache_folder.to_path_buf(),
             library: SoundLibrary::new(cache_folder),
             searches: LatestOnly::default(),
@@ -188,9 +179,7 @@ impl SoundSearch {
     pub fn on_local_server(cache_folder: &Path, port: u16) -> Self {
         // Not made from `new`, which comes here when the variable is set.
         Self {
-            #[cfg(not(target_os = "android"))]
-            video_tool: VideoTool::on_local_server(cache_folder.join(VIDEO_TOOL_FOLDER_NAME), port),
-            #[cfg(not(target_os = "android"))]
+            video_source: VideoSource::on_local_server(cache_folder, port),
             cache_folder: cache_folder.to_path_buf(),
             library: SoundLibrary::on_local_server(cache_folder, port),
             searches: LatestOnly::default(),

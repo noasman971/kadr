@@ -25,3 +25,19 @@
 -keepclassmembers class org.kadr.mobile.** {
   @android.webkit.JavascriptInterface <methods>;
 }
+
+# NewPipeExtractor reads YouTube's pages (VideoPagePlugin.kt). It runs YouTube's own script with
+# Rhino, which finds its classes by their names, and reads YouTube's binary messages with
+# protobuf, which finds their fields by name.
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
+  <fields>;
+}
+# Parts of Java that Android lacks, for uses of these libraries that Kadr has not.
+-dontwarn java.beans.**
+-dontwarn javax.script.**
+-dontwarn jdk.dynalink.**
+-dontwarn com.google.re2j.**
+-dontwarn javax.annotation.**
+-dontwarn org.mozilla.javascript.tools.**

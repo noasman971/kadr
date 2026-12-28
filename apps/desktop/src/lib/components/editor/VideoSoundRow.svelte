@@ -8,7 +8,7 @@
   import { t, translations } from "../../i18n/i18n.svelte";
   import { ignoreHeldEnter, videoStepFraction, videoStepLabel } from "../../sounds/videoLink";
   import { describeError } from "../../state/errors";
-  import type { VideoSoundAddition } from "../../state/videoSounds.svelte";
+  import type { VideoSoundAddition } from "../../sounds/videoSounds";
   import Icon from "../../ui/Icon.svelte";
   import IconButton from "../../ui/IconButton.svelte";
   import DownloadRing from "./DownloadRing.svelte";

@@ -111,6 +111,18 @@ fn what_the_program_does_not_understand_is_tried_with_the_engine() {
 }
 
 #[test]
+fn an_address_refused_is_asked_again_before_the_engine_is_tried() {
+    let scene = Scene::new(
+        &Turn::fails_with("ERROR: unable to download video data: HTTP Error 403: Forbidden"),
+        &Turn::gives("the sound"),
+    );
+    scene.fetch().0.unwrap();
+    let runs = scene.program.runs();
+    let with_engine = runs.iter().filter(|run| run.contains("quickjs:")).count();
+    assert_eq!((runs.len(), with_engine), (4, 1), "{runs:?}");
+}
+
+#[test]
 fn a_video_nobody_may_see_is_not_tried_twice() {
     let scene = Scene::new(
         &Turn::fails_with("ERROR: [youtube] a: Private video. Sign in"),

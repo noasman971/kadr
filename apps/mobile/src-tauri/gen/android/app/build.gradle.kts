@@ -53,6 +53,8 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8
+        // NewPipeExtractor uses parts of Java that Android has since version 13 only.
+        isCoreLibraryDesugaringEnabled = true
     }
     buildFeatures {
         buildConfig = true
@@ -62,6 +64,9 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_1_8
+        // NewPipeExtractor is compiled with a later Kotlin than the app's. The few of its
+        // classes used here are plain ones, which this compiler reads all the same.
+        freeCompilerArgs.add("-Xskip-metadata-version-check")
     }
 }
 
@@ -75,6 +80,18 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
+    // Reads the pages of YouTube's videos (docs/decisions/0162-…). A newer version is
+    // how the app follows YouTube's changes; its checksums go in
+    // gradle/verification-metadata.xml.
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.2") {
+        // The app's own Kotlin does; a later one could not be compiled with.
+        exclude(group = "org.jetbrains.kotlin")
+        // Made for javax.script, which Android lacks: the library does without.
+        exclude(group = "org.mozilla", module = "rhino-engine")
+        // Only annotations.
+        exclude(group = "com.google.code.findbugs")
+    }
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

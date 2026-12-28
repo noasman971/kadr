@@ -1,6 +1,8 @@
 // *Music and sounds* on the phone (decision record 0156): the sheet that looks for
 // music and sound effects on the internet, plays them one at a time, and adds
 // one where the playhead was at the tap. A sound of the phone's own is its first line.
+// The link of a YouTube video in the field takes the search's place: its sound is
+// added the same way (`videoSounds.svelte.ts`, decision record 0162).
 //
 // The searches, the listening and the rules are the desktop's
 // (`$desktop/sounds/`), and so is the back end, which adds a sound only to the
@@ -14,6 +16,7 @@
 import {
   isCommandError,
   type AddFoundSoundRequest,
+  type AddVideoSoundRequest,
   type EditResponse,
   type FoundSound,
   type ProjectView,
@@ -22,11 +25,13 @@ import {
 } from "$desktop/api/types";
 import { SoundListener, type Listening } from "$desktop/sounds/soundListener";
 import { needsCredit, noSoundResults, SoundSearcher, type SoundResults } from "$desktop/sounds/soundSearch";
+import { videoToolChoice } from "$desktop/sounds/videoSounds";
 
 import * as backend from "../api/editorBackend";
 import { lastFrameStartOf } from "../editing/mainTrack";
 import { hapticTick } from "../gestures/haptics";
 import { describeEditorFailure, translateDesktopText } from "../i18n/translate";
+import { VideoSounds } from "./videoSounds.svelte";
 
 /** A second tap this soon is the end of a double tap: never a wish of its own. */
 const DOUBLE_TAP_IN_MILLISECONDS = 500;
@@ -91,6 +96,8 @@ export class SoundFinder {
   listening = $state.raw<Listening | null>(null);
   /** The sounds being added, by id. */
   additions = $state.raw<Readonly<Record<string, SoundAddition>>>({});
+  /** The link in the field, if it is one, and the videos whose sound is being added. */
+  readonly videos: VideoSounds = new VideoSounds((error) => this.explain(error));
 
   /** Counts what the user does here: a sound that lands knows whether it is still what they wait for. */
   private actionNumber = 0;
@@ -120,9 +127,9 @@ export class SoundFinder {
 
   constructor(private readonly host: SoundFinderHost) {}
 
-  /** How many sounds are being downloaded. */
+  /** How many sounds are being downloaded, the videos' included. */
   get downloadCount(): number {
-    return this.downloads.length;
+    return this.downloads.length + this.videos.running.length;
   }
 
   /** The downloads under way, those that stopped by themselves left out. */
@@ -137,7 +144,7 @@ export class SoundFinder {
 
   /** How far the downloads are together, 0 to 1; `null` when it cannot be told. */
   get downloadFraction(): number | null {
-    const fractions = this.downloads.map((addition) => addition.progress);
+    const fractions = [...this.downloads.map((addition) => addition.progress), ...this.videos.fractions];
     return fractions.length === 0 || fractions.includes(null)
       ? null
       : fractions.reduce<number>((sum, fraction) => sum + (fraction ?? 0), 0) / fractions.length;
@@ -175,6 +182,7 @@ export class SoundFinder {
     this.close();
     this.additionNumbers.clear();
     this.additions = {};
+    this.videos.forget();
     this.query = "";
     this.showsRestricted = false;
     this.searcher.clear(this.kind);
@@ -186,18 +194,27 @@ export class SoundFinder {
     void this.host.addMusic();
   }
 
-  /** The field changed: searches a moment after the last letter. */
+  /**
+   * The field changed: searches a moment after the last letter. A link is no
+   * search, and is sent to nobody.
+   */
   type(query: string): void {
     this.query = query;
     this.turnToAnotherSearch();
-    this.searcher.searchSoon(query, this.kind, this.showsRestricted);
+    if (this.videos.read(query)) {
+      this.searcher.clear(this.kind);
+    } else {
+      this.searcher.searchSoon(query, this.kind, this.showsRestricted);
+    }
   }
 
   /** Searches at once: the keyboard's key, or a suggestion. */
   search(query: string = this.query): void {
     this.query = query;
     this.turnToAnotherSearch();
-    this.searcher.searchNow(query, this.kind, this.showsRestricted);
+    if (!this.videos.read(query)) {
+      this.searcher.searchNow(query, this.kind, this.showsRestricted);
+    }
   }
 
   chooseKind(kind: SoundKind): void {
@@ -264,10 +281,83 @@ export class SoundFinder {
     }
   }
 
+  /**
+   * Adds the sound of the video of `link` where the playhead is; one that failed
+   * goes where it was asked for. The second tap of a double tap does nothing.
+   */
+  addVideo(soundId: string, link: string): void {
+    const view = this.host.view;
+    const failed = this.videos.additions[soundId];
+    if (!view || failed?.failure === null || this.doubleTapLeft(soundId) > 0) {
+      return;
+    }
+    this.lastTaps.set(soundId, performance.now());
+    const startTicks = failed
+      ? startOfContinuedSound(view, failed.startTicks, "music")
+      : startOfAddedSound(view, this.host.playheadTicks, "music");
+    void this.fetchVideo(soundId, {
+      link,
+      startTicks,
+      openingIdentity: view.openingIdentity,
+      tool: videoToolChoice(this.videos.typedVideo(soundId), failed),
+    });
+  }
+
+  /** Stops adding a video's sound, or forgets that it failed: never with the end of the double tap that asked. */
+  giveUpVideo(soundId: string): void {
+    if (this.doubleTapLeft(soundId) === 0) {
+      this.actionNumber += 1;
+      this.lastTaps.set(soundId, performance.now());
+      this.videos.giveUp(soundId);
+    }
+  }
+
+  private async fetchVideo(soundId: string, request: AddVideoSoundRequest): Promise<void> {
+    this.listener.stop();
+    this.actionNumber += 1;
+    const before = this.whatIsDone();
+    const outcome = await this.videos.add(soundId, request);
+    if (outcome.type === "failed") {
+      // The card says it. A row above the results may be scrolled away.
+      const isInCard = this.isOpen && this.videos.typedVideo(soundId) !== null;
+      if (!isInCard || !this.videos.additions[soundId]) {
+        this.explain(outcome.failure);
+      }
+      return;
+    }
+    if (outcome.response) {
+      this.host.acceptAnalysisView(outcome.response.view);
+    }
+    if (outcome.type === "givenUp") {
+      return;
+    }
+    await this.waitForDoubleTap(soundId);
+    if (this.host.view?.openingIdentity !== request.openingIdentity) {
+      return;
+    }
+    const isFollowed = this.isStillFollowed(before);
+    if (this.query === request.link) {
+      this.type("");
+    }
+    const [clipId = null] = outcome.response.outcome.createdClipIds;
+    this.land({ title: outcome.title, needsCredit: outcome.needsCredit, clipId, isFollowed });
+  }
+
   /** How long a tap on the sound's button can still be the end of a double tap, in milliseconds. */
   private doubleTapLeft(soundId: string): number {
     const lastTap = this.lastTaps.get(soundId) ?? Number.NEGATIVE_INFINITY;
     return Math.max(0, lastTap + DOUBLE_TAP_IN_MILLISECONDS - performance.now());
+  }
+
+  /**
+   * A file already on the phone lands at once: closed between the two taps of a
+   * double tap, the sheet would leave the second one to what is under it.
+   */
+  private async waitForDoubleTap(soundId: string): Promise<void> {
+    const waitInMilliseconds = this.doubleTapLeft(soundId);
+    if (waitInMilliseconds > 0) {
+      await new Promise((resolve) => setTimeout(resolve, waitInMilliseconds));
+    }
   }
 
   private turnToAnotherSearch(): void {
@@ -293,16 +383,12 @@ export class SoundFinder {
         return;
       }
       this.host.acceptAnalysisView(response.view);
-      // A file already on the phone lands at once: closed between the two taps of
-      // a double tap, the sheet would leave the second one to what is under it.
-      const waitInMilliseconds = this.doubleTapLeft(sound.id);
-      if (waitInMilliseconds > 0) {
-        await new Promise((resolve) => setTimeout(resolve, waitInMilliseconds));
-      }
+      await this.waitForDoubleTap(sound.id);
       if (isCurrent()) {
-        const isFollowed = isSame(before, this.whatIsDone()) && !this.host.isWorkingOnClip && !this.host.isPlaying;
+        const isFollowed = this.isStillFollowed(before);
         this.endAddition(sound.id, null);
-        this.land(sound, response.outcome.createdClipIds[0] ?? null, isFollowed);
+        const [clipId = null] = response.outcome.createdClipIds;
+        this.land({ title: sound.title, needsCredit: needsCredit(sound), clipId, isFollowed });
       }
     } catch (error) {
       if (isCurrent()) {
@@ -312,16 +398,16 @@ export class SoundFinder {
   }
 
   /** Shows the sound just added, or says that it is there when the user turned to something else. */
-  private land(sound: FoundSound, clipId: number | null, isFollowed: boolean): void {
+  private land({ title, needsCredit, clipId, isFollowed }: LandedSound): void {
     hapticTick();
     if (isFollowed) {
       this.close();
       this.host.select(clipId);
     }
-    if (needsCredit(sound)) {
+    if (needsCredit) {
       this.host.notice = translateDesktopText("sounds.addedWithCredit");
     } else if (!isFollowed) {
-      this.host.notice = translateDesktopText("sounds.added", { title: sound.title });
+      this.host.notice = translateDesktopText("sounds.added", { title });
     }
   }
 
@@ -371,6 +457,11 @@ export class SoundFinder {
     return { actionNumber: this.actionNumber, selectedClipId, playheadTicks };
   }
 
+  /** Whether the user only waited since `before`: what lands is then what they wait for. */
+  private isStillFollowed(before: WhatIsDone): boolean {
+    return isSame(before, this.whatIsDone()) && !this.host.isWorkingOnClip && !this.host.isPlaying;
+  }
+
   /** Nothing the call still sends counts: its last progress may come after its answer. */
   private endAddition(soundId: string, left: SoundAddition | null): void {
     this.additionNumbers.delete(soundId);
@@ -391,6 +482,15 @@ export class SoundFinder {
       isCommandError(error) ? error : { code: "soundRefused", details: String(error), fileName: null },
     );
   }
+}
+
+/** A sound now on the timeline. */
+interface LandedSound {
+  title: string;
+  needsCredit: boolean;
+  clipId: number | null;
+  /** Whether the user only waited for it: the screen then turns to it. */
+  isFollowed: boolean;
 }
 
 interface WhatIsDone {

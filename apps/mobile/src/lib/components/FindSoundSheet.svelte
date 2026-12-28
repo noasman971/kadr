@@ -2,7 +2,9 @@
   *Music and sounds* (decision record 0156): a sound of the phone's own first,
   then music and sound effects looked for on the internet by a genre, a mood or a
   noise, listened to and added where the playhead is. The preview stays in sight
-  above; while the words are typed, the list stands on the keyboard.
+  above; while the words are typed, the list stands on the keyboard. The link of a
+  YouTube video in the field takes the search's place: one button adds its sound as
+  an MP3 file (decision record 0162).
 
   The sentences are the desktop's (docs/ux.md, "Music and sounds"): both apps
   say the same of the same search.
@@ -17,6 +19,8 @@
   import ChoiceChips from "./ChoiceChips.svelte";
   import FoundSoundRow from "./FoundSoundRow.svelte";
   import Icon from "./Icon.svelte";
+  import VideoSoundCard from "./VideoSoundCard.svelte";
+  import VideoSoundRow from "./VideoSoundRow.svelte";
   import { translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
   import { followKeyboard, keyboardSpace } from "../state/keyboardSpace.svelte";
@@ -30,6 +34,8 @@
   let field: HTMLInputElement | undefined = $state();
 
   const results = $derived(finder.results);
+  /** The link in the field, which takes the search's place. */
+  const link = $derived(finder.videos.typed);
   const notices = $derived(soundNoticesFor(results));
 
   onMount(followKeyboard);
@@ -43,6 +49,18 @@
     }
     wasKeyboardUp = keyboardSpace.isUp;
   });
+
+  /** A link comes whole, pasted or given by the keyboard: nothing is left to type, and the keyboard hides its card. */
+  function followField(event: Event & { currentTarget: HTMLInputElement }): void {
+    const text = event.currentTarget.value;
+    // A keyboard's own clipboard does not say that it pastes.
+    const isPasted =
+      (event as Partial<InputEvent>).inputType === "insertFromPaste" || text.length > finder.query.length + 1;
+    finder.type(text);
+    if (isPasted && link !== null) {
+      field?.blur();
+    }
+  }
 
   function searchTyped(event: SubmitEvent): void {
     event.preventDefault();
@@ -59,6 +77,18 @@
 <!-- Every touch, a scroll of the list too: a sound that lands must not close the sheet under it. -->
 <svelte:window onpointerdowncapture={() => finder.noteTouch()} />
 
+{#snippet kinds()}
+  <div class="kinds">
+    <ChoiceChips
+      label={translateDesktopText("sounds.kinds")}
+      options={KINDS}
+      chosen={finder.kind}
+      onChoose={(kind) => finder.chooseKind(kind)}
+      asTabs
+    />
+  </div>
+{/snippet}
+
 <BottomSheet
   title={translate("sounds.title")}
   onClose={() => finder.close()}
@@ -66,6 +96,7 @@
   keyboard={keyboardSpace}
   answersTyping
   wantsRoom={results.query !== ""}
+  pinned={link ? undefined : kinds}
 >
   {#snippet heading()}
     <form role="search" onsubmit={searchTyped}>
@@ -77,9 +108,9 @@
         enterkeyhint="search"
         autocomplete="off"
         value={finder.query}
-        aria-label={translateDesktopText("sounds.search")}
-        placeholder={translateDesktopText("sounds.search")}
-        oninput={(event) => finder.type(event.currentTarget.value)}
+        aria-label={translateDesktopText("sounds.searchOrLink")}
+        placeholder={translateDesktopText("sounds.searchOrLink")}
+        oninput={followField}
       />
       {#if finder.query !== ""}
         <button type="button" aria-label={translate("sounds.emptyField")} onclick={emptyField}>
@@ -88,17 +119,23 @@
       {/if}
     </form>
   {/snippet}
-  {#snippet pinned()}
-    <div class="kinds">
-      <ChoiceChips
-        label={translateDesktopText("sounds.kinds")}
-        options={KINDS}
-        chosen={finder.kind}
-        onChoose={(kind) => finder.chooseKind(kind)}
-        asTabs
-      />
-    </div>
-  {/snippet}
+
+  {#if link}
+    <VideoSoundCard {finder} typed={link} />
+  {/if}
+  {#if finder.videos.withoutCard.length > 0}
+    <ul aria-label={translateDesktopText("sounds.adding")}>
+      {#each finder.videos.withoutCard as addition (addition.soundId)}
+        <li>
+          <VideoSoundRow
+            {addition}
+            onRetry={() => finder.addVideo(addition.soundId, addition.link)}
+            onGiveUp={() => finder.giveUpVideo(addition.soundId)}
+          />
+        </li>
+      {/each}
+    </ul>
+  {/if}
 
   <button type="button" class="phone" disabled={editorSession.isBusy} onclick={() => finder.chooseFromPhone()}>
     <span class="folder"><Icon name="folder" size={18} /></span>
@@ -106,14 +143,16 @@
     <Icon name="chevronRight" size={18} />
   </button>
 
-  <div class="suggestions" role="group" aria-label={translateDesktopText("sounds.suggestions")}>
-    {#each SOUND_SUGGESTIONS[finder.kind] as suggestion (suggestion)}
-      {@const words = translateDesktopText(suggestion)}
-      <button type="button" aria-pressed={results.query.toLowerCase() === words.toLowerCase()} onclick={() => finder.search(words)}>
-        <span>{words}</span>
-      </button>
-    {/each}
-  </div>
+  {#if !link}
+    <div class="suggestions" role="group" aria-label={translateDesktopText("sounds.suggestions")}>
+      {#each SOUND_SUGGESTIONS[finder.kind] as suggestion (suggestion)}
+        {@const words = translateDesktopText(suggestion)}
+        <button type="button" aria-pressed={results.query.toLowerCase() === words.toLowerCase()} onclick={() => finder.search(words)}>
+          <span>{words}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   {#if finder.additionsWithoutRow.length > 0}
     <ul aria-label={translateDesktopText("sounds.adding")}>
@@ -130,7 +169,7 @@
     </ul>
   {/if}
 
-  {#if notices.showsPrivacy}
+  {#if notices.showsPrivacy && !link}
     <p>{translateDesktopText("sounds.privacy")}</p>
   {/if}
   {#if notices.showsNothingFound}

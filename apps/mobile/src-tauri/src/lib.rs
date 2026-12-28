@@ -23,7 +23,9 @@
 //!   [`subtitle_file_commands`]: subtitles from an `.srt` file (decision
 //!   record 0143);
 //! - [`sound_search_commands`]: music and sound effects looked for on the
-//!   internet, listened to and added at the playhead (decision record 0156);
+//!   internet, listened to and added at the playhead (decision record 0156), and
+//!   the sound of a YouTube video from its link; [`video_pages`]: the videos'
+//!   pages, read by the app itself on a phone (decision record 0162);
 //! - [`loudness_commands`]: the Sound sheet's *Even out the loudness*
 //!   (decision record 0142);
 //! - [`title_commands`]: the title tool's box on the preview (decision record
@@ -90,6 +92,7 @@ pub mod thumbnail_requests;
 pub mod timed_frame;
 pub mod title_commands;
 pub mod trial_folder;
+pub mod video_pages;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -125,6 +128,7 @@ fn start() -> Result<(), tauri::Error> {
     tauri::Builder::default()
         .plugin(media_picker::plugin())
         .plugin(gallery::plugin())
+        .plugin(video_pages::plugin())
         .setup(|app| {
             let folders = AppFolders::create(app_folder_root(app)?)?;
             // Before any command can copy or export: they need the state below.
@@ -141,6 +145,9 @@ fn start() -> Result<(), tauri::Error> {
             backend.report_opened_videos_to(report_log::log_text);
             let sound_search =
                 SoundSearch::new(&app.path().app_cache_dir()?.join(SOUND_SEARCH_FOLDER_NAME));
+            #[cfg(target_os = "android")]
+            let sound_search = sound_search
+                .with_video_pages(Arc::new(video_pages::PhoneVideoPages::new(app.handle())));
             let storage_app = app.handle().clone();
             app.manage(MobileState::start(
                 folders,
@@ -204,6 +211,8 @@ fn start() -> Result<(), tauri::Error> {
             sound_search_commands::search_sounds,
             sound_search_commands::listen_to_sound,
             sound_search_commands::add_found_sound,
+            sound_search_commands::read_video_link,
+            sound_search_commands::add_video_sound,
             sound_search_commands::stop_sound_work,
             sound_search_commands::project_sound_credits,
             subtitle_file_commands::import_subtitle_file,

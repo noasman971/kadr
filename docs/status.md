@@ -18,18 +18,17 @@ which is more detailed and is the reference for its phase.
 ## The sound of a YouTube video from its link (asked for on 2026-12-28)
 
 The owner asked that a YouTube link given to Kadr become an MP3 file. They chose the
-computer first, then the phone, in two pull requests, and allowed Kadr to download yt-dlp
-and QuickJS-ng once, after asking its user ([decision
-0161](decisions/0161-the-sound-of-a-youtube-link.md)).
+computer first, then the phone, in two pull requests.
 
-- **On the computer:** the *Sounds* tab, or Ctrl+V anywhere in the editor
-  ([ux.md](ux.md#music-and-sounds-found-on-the-internet)).
-- **On the phone: to do**, in its *Music* sheet. yt-dlp does not run on Android as it is.
-  The library in view is [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)
-  (GPL-3.0, Java, 0.27.2), which the Android app would call from Kotlin: about 6 MB with
-  what it needs, from jitpack.io and Maven Central. Below Android 13 it also needs
-  Google's `desugar_jdk_libs_nio`. Ask the owner before fetching them. `kadr_engine::sound_conversion` already works with
-  Android's codecs, and `SoundLanding` (`sound_search.rs`) takes the file from there.
+- **On the computer** ([#104](https://github.com/noasman971/kadr/pull/104), [decision
+  0161](decisions/0161-the-sound-of-a-youtube-link.md)): the *Sounds* tab, or Ctrl+V
+  anywhere in the editor ([ux.md](ux.md#music-and-sounds-found-on-the-internet)). The owner
+  allowed Kadr to download yt-dlp and QuickJS-ng once, after asking its user.
+- **On the phone** ([decision
+  0162](decisions/0162-the-link-of-a-youtube-video-on-the-phone.md)): the field of *Music and
+  sounds*. The library NewPipeExtractor reads the page inside the app; the owner allowed its
+  download, with what it needs, on 2026-12-28. [android.md](android.md#the-link-of-a-youtube-video)
+  says how to update it when YouTube changes.
 
 ## Resuming from 2026-12-25
 

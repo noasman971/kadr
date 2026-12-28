@@ -9,6 +9,7 @@
   import type { Listening } from "$desktop/sounds/soundListener";
   import { shortAuthorName, SOUND_USE_LABELS, soundLengthText } from "$desktop/sounds/soundSearch";
 
+  import DownloadRing from "./DownloadRing.svelte";
   import Icon from "./Icon.svelte";
   import { translateDesktopText } from "../i18n/translate";
   import type { SoundAddition } from "../state/soundFinder.svelte";
@@ -34,8 +35,6 @@
     [length, isLimited ? "" : use, shortAuthorName(sound.author)].filter((detail) => detail !== "").join(" · "),
   );
   const isFetching = $derived(addition !== null && !addition.hasStopped);
-  /** How far the ring is; a quarter of it turns when the file's size is not known. */
-  const ring = $derived((addition?.progress ?? 0.25) * 100);
 </script>
 
 <li>
@@ -67,11 +66,7 @@
         onclick={onAdd}
       >
         {#if isFetching}
-          <svg class:turning={addition?.progress === null} viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
-            <circle cx="12" cy="12" r="10" />
-            <circle class="done" cx="12" cy="12" r="10" pathLength="100" stroke-dasharray={`${ring} 100`} />
-            <rect x="9" y="9" width="6" height="6" rx="1" />
-          </svg>
+          <DownloadRing fraction={addition?.progress ?? null} />
         {:else}
           <Icon name="plus" size={24} />
         {/if}
@@ -174,29 +169,8 @@
     border-radius: var(--control-radius);
   }
 
-  circle {
-    fill: none;
-    stroke: var(--color-border-strong);
-    stroke-width: 2;
-  }
-
-  circle.done {
-    stroke: var(--color-chosen);
-    transform: rotate(-90deg);
-    transform-origin: center;
-    transition: stroke-dasharray var(--duration-normal) linear;
-  }
-
-  rect {
-    fill: currentColor;
-  }
-
-  .turning,
   .spinner {
     animation: spin 0.9s linear infinite;
-  }
-
-  .spinner {
     width: 16px;
     height: 16px;
     border: 2px solid color-mix(in srgb, var(--color-on-chosen) 25%, transparent);

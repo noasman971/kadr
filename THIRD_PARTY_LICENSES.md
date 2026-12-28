@@ -91,6 +91,9 @@ in `apps/mobile/src-tauri/gen/android`.
 | Kotlin standard library (`org.jetbrains.kotlin:kotlin-stdlib`), `kotlinx-coroutines`, `kotlinx-serialization-core` | Runtime of the Kotlin code | Apache-2.0 |
 | Annotations (`org.jetbrains:annotations`, JSpecify, Error Prone) and Guava's `listenablefuture` | Used by AndroidX | Apache-2.0 |
 | Jackson (`jackson-databind`, `jackson-core`, `jackson-annotations`, `jackson-datatype-json-org`) | JSON in Tauri's Android library | Apache-2.0 |
+| [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) (`com.github.TeamNewPipe:NewPipeExtractor`), by the NewPipe team | Reads the page of a YouTube video ([decision 0162](docs/decisions/0162-the-link-of-a-youtube-video-on-the-phone.md)) | GPL-3.0-or-later |
+| nanojson (`com.github.TeamNewPipe:nanojson`), jsoup, Protocol Buffers (`protobuf-javalite`), Rhino (`org.mozilla:rhino`) | Used by NewPipeExtractor: JSON, HTML, YouTube's messages, the script of its page | Apache-2.0 / MIT / BSD-3-Clause / MPL-2.0 |
+| `desugar_jdk_libs_nio` (OpenJDK's classes, adapted by Google) | Parts of Java that Android has only since version 13 | GPL-2.0 with the Classpath Exception |
 
 ## Front-end development tools (not shipped)
 
@@ -160,6 +163,17 @@ Every font below is part of Kadr: its unmodified files are in
 None, and none planned: the face blur uses classic tracking algorithms, without any
 pre-trained model. See
 [docs/decisions/0003-face-blur-by-classic-tracking.md](docs/decisions/0003-face-blur-by-classic-tracking.md).
+
+## Programs downloaded when the user asks (not shipped)
+
+Fetched once from their authors' releases on github.com, after Kadr asked, to read the
+link of a YouTube video on a computer
+([decision 0161](docs/decisions/0161-the-sound-of-a-youtube-link.md)).
+
+| Program | Role | License |
+|---|---|---|
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Reads the page and receives the sound | Unlicense; its ready-made programs hold parts under GPL-3.0-or-later |
+| [QuickJS-ng](https://github.com/quickjs-ng/quickjs) | Runs the script of the page for yt-dlp | MIT |
 
 ## Development tools (not shipped)
 

@@ -326,6 +326,13 @@ function Build-ApkWithoutSymbolicLinks([string] $tauriBuild) {
     # (NoDefaultCurrentDirectoryInExePath).
     $gradle = ".\gradlew.bat assembleUniversalRelease -PtargetList=$($tauriTargets[$Abi]) -PabiList=$Abi " +
         "-ParchList=$($gradleArchitectures[$Abi]) -x rustBuildUniversalRelease --console=plain"
+    # Tauri's build script writes it, but not again when the build folder is shared
+    # with another checkout: without it, R8 removes what the app calls as it starts.
+    $rules = Join-Path $mobileApp 'src-tauri/gen/android/app/proguard-tauri.pro'
+    if (-not (Test-Path $rules)) {
+        $triple = @{ 'x86_64' = 'x86_64-linux-android'; 'arm64-v8a' = 'aarch64-linux-android' }[$Abi]
+        throw "Tauri did not write ${rules}: run 'cargo clean --release -p tauri --target $triple', then this script again."
+    }
     Write-Host "Running Gradle: $gradle"
     & cmd /c "cd /d `"$androidProject`" && $gradle" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Gradle failed to build the APK (see above).' }

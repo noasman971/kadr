@@ -127,7 +127,7 @@ search for sounds.
 | `media_workers.rs` | The preview and thumbnail threads, which own their decoders (FFmpeg's are not `Send`). The preview thread renders only the newest waiting request. Both read proxies when they are ready, and close their files on request. Dropping a worker ends its thread and waits for it; tests (`AppState::for_tests`) give the preview the CPU renderer, so they open no GPU |
 | `proxy_jobs.rs` | Proxies of heavy videos: a thread that checks each new video, another that makes proxies one at a time, and their states sent to the front end (decision records 0055 and 0077) |
 | `sound_search.rs`, `sound_files.rs` (shared, feature `sound-search`) | Music and sound effects looked for on the internet with `kadr-sounds`, added to the project and credited (decision record 0156) |
-| `video_sounds.rs` (shared, feature `sound-search`, not on Android) | The sound of a YouTube video from its link: yt-dlp run by `kadr-sounds`, turned into MP3 by the engine, added as the sounds found are (decision record 0161) |
+| `video_sounds.rs` (shared, feature `sound-search`) | The sound of a YouTube video from its link: fetched by `kadr-sounds` (yt-dlp here, the app's own reading of the page on Android), turned into MP3 by the engine, added as the sounds found are (decision records 0161 and 0162) |
 | `binary_messages.rs` | The byte layouts of frames, thumbnails, waveforms and sound |
 | `commands/` | The Tauri commands, thin calls into the above and `kadr-engine` |
 | `recent_projects.rs` | The home screen's list, in the app's configuration folder |
@@ -835,11 +835,11 @@ show) and `sounds/soundListener.ts` (one sound at a time). The back end is
 - **End with the video** (`fitSoundToVideo`) is an ordinary edit, offered by the menu of a
   sound that goes on after the last picture (`sounds/endWithVideo.ts`).
 - **A YouTube link** (decision record 0161): `sounds/videoLink.ts` tells a link from words,
-  `SoundSearch.type` then searches nothing, and `state/videoSounds.svelte.ts` asks
-  `read_video_link` what it leads to (nothing is asked on the internet) and runs
-  `add_video_sound`, whose channel sends each step: `downloadingTool`, `readingLink`,
-  `found`, `downloading`, `converting`. The back end is `kadr-app-backend`'s
-  `video_sounds.rs`, whose additions are the same as the sounds' (`SoundLanding`): the same
+  `SoundSearch.type` then searches nothing, and `sounds/videoSounds.ts`, shared with the
+  phone, asks `read_video_link` what it leads to (nothing is asked on the internet) and
+  runs `add_video_sound` for `state/videoSounds.svelte.ts`. Its channel sends each step:
+  `downloadingTool`, `readingLink`, `found`, `downloading`, `converting`. The back end is
+  `kadr-app-backend`'s `video_sounds.rs`, whose additions are the same as the sounds' (`SoundLanding`): the same
   `stop_sound_work`, the same landing. `tool` in the request says what the user agreed to:
   nothing (`asItIs`), the first download (`mayDownload`), or yt-dlp's latest version
   (`update`).

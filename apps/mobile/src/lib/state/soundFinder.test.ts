@@ -5,6 +5,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   AddFoundSoundRequest,
+  AddVideoSoundRequest,
   EditResponse,
   FoundSound,
   ProjectView,
@@ -12,6 +13,8 @@ import type {
   SoundSearchEvent,
   SoundSearchRequest,
   SoundWork,
+  VideoLinkView,
+  VideoSoundProgress,
 } from "$desktop/api/types";
 import { soundNoticesFor } from "$desktop/sounds/soundSearch";
 
@@ -21,6 +24,11 @@ const backend = vi.hoisted(() => ({
   addFoundSound:
     vi.fn<
       (request: AddFoundSoundRequest, onProgress: (progress: SoundAdditionProgress) => void) => Promise<EditResponse>
+    >(),
+  readVideoLink: vi.fn<(text: string) => Promise<VideoLinkView | null>>(),
+  addVideoSound:
+    vi.fn<
+      (request: AddVideoSoundRequest, onProgress: (progress: VideoSoundProgress) => void) => Promise<EditResponse>
     >(),
   stopSoundWork: vi.fn<(work: SoundWork) => Promise<void>>(),
 }));
@@ -476,5 +484,193 @@ describe("adding a sound", () => {
     await settled();
     expect(host.failure).toBeNull();
     expect(finder.isDownloading).toBe(false);
+  });
+});
+
+describe("the link of a video", () => {
+  const LINK = "https://youtu.be/aqz-KE-bpKQ?si=shared";
+  const SOUND_ID = "youtube:aqz-KE-bpKQ";
+
+  /** The addition of a video whose end and progress the test decides. */
+  function pendingVideo() {
+    let resolve: (response: EditResponse) => void = () => undefined;
+    let reject: (error: unknown) => void = () => undefined;
+    let report: (progress: VideoSoundProgress) => void = () => undefined;
+    backend.addVideoSound.mockImplementationOnce((_, onProgress) => {
+      report = onProgress;
+      return new Promise((onResolve, onReject) => {
+        resolve = onResolve;
+        reject = onReject;
+      });
+    });
+    return {
+      land: () => resolve({ view: viewAt(1), outcome: { createdClipIds: [NEW_CLIP], notices: [] } }),
+      fail: (code: string) => reject({ code, details: "", fileName: null }),
+      report: (progress: VideoSoundProgress) => report(progress),
+    };
+  }
+
+  /** The sheet with the link in its field, known for what it is. */
+  async function linkTyped() {
+    const atRest = editorAtRest();
+    atRest.finder.type(LINK);
+    await settled();
+    return atRest;
+  }
+
+  const lastRequest = () => backend.addVideoSound.mock.lastCall?.[0];
+
+  beforeEach(() => {
+    // An addition stopped before it was asked for leaves its answer to the next test.
+    backend.addVideoSound.mockReset();
+    backend.readVideoLink.mockResolvedValue({ soundId: SOUND_ID, toolDownloadBytes: null });
+  });
+
+  it("is no search, and is sent to nobody", async () => {
+    const { finder } = await linkTyped();
+    finder.search();
+    expect(finder.videos.typed).toEqual({ text: LINK, video: { soundId: SOUND_ID, toolDownloadBytes: null } });
+    expect(backend.searchSounds).not.toHaveBeenCalled();
+    expect(backend.addVideoSound).not.toHaveBeenCalled();
+    finder.search("rain");
+    expect(finder.videos.typed).toBeNull();
+    expect(backend.searchSounds).toHaveBeenCalledOnce();
+  });
+
+  it("takes the place of what was found", async () => {
+    const { finder } = editorAtRest();
+    const search = pendingSearch();
+    finder.search("rain");
+    search.send({ type: "results", sounds: [EFFECT] });
+    finder.type(LINK);
+    expect(finder.results).toMatchObject({ query: "", sounds: [], isSearching: false });
+  });
+
+  it("adds its sound where the playhead is, and turns to it when it lands", async () => {
+    const { host, finder } = await linkTyped();
+    const video = pendingVideo();
+    finder.addVideo(SOUND_ID, LINK);
+    await settled();
+    expect(lastRequest()).toEqual({ link: LINK, startTicks: 2 * SECOND, openingIdentity: OPENING, tool: "asItIs" });
+    expect(finder).toMatchObject({ downloadCount: 1, downloadFraction: null });
+    video.report({ type: "found", title: "Song", needsCredit: false });
+    video.report({ type: "downloading", receivedBytes: 50, totalBytes: 100 });
+    expect(finder.downloadFraction).toBe(0.25);
+    video.report({ type: "converting", fraction: 0.5 });
+    expect(finder.downloadFraction).toBe(0.75);
+    waitABit();
+    video.land();
+    await settled();
+    expect(host.select).toHaveBeenCalledWith(NEW_CLIP);
+    expect(hapticTick).toHaveBeenCalledOnce();
+    expect(finder).toMatchObject({ isOpen: false, isDownloading: false, query: "" });
+    expect(finder.videos).toMatchObject({ typed: null, additions: {} });
+    // Its clip is there, chosen: nothing more to say.
+    expect(host.notice).toBeNull();
+  });
+
+  it("says that a video under a free licence owes a credit", async () => {
+    const { host, finder } = await linkTyped();
+    const video = pendingVideo();
+    finder.addVideo(SOUND_ID, LINK);
+    await settled();
+    video.report({ type: "found", title: "Bunny", needsCredit: true });
+    waitABit();
+    video.land();
+    await settled();
+    expect(host.notice).toBe(translateDesktopText("sounds.addedWithCredit"));
+  });
+
+  it("only says that it is there when the user went on with something else", async () => {
+    const { host, finder } = await linkTyped();
+    const video = pendingVideo();
+    finder.addVideo(SOUND_ID, LINK);
+    await settled();
+    video.report({ type: "found", title: "Song", needsCredit: false });
+    finder.type("rain");
+    waitABit();
+    video.land();
+    await settled();
+    expect(host.select).not.toHaveBeenCalled();
+    expect(finder).toMatchObject({ isOpen: true, query: "rain" });
+    expect(host.notice).toBe(translateDesktopText("sounds.added", { title: "Song" }));
+  });
+
+  it("does not take the end of a double tap for a wish to stop", async () => {
+    const { finder } = await linkTyped();
+    pendingVideo();
+    finder.addVideo(SOUND_ID, LINK);
+    finder.giveUpVideo(SOUND_ID);
+    expect(finder.isDownloading).toBe(true);
+    waitABit();
+    finder.giveUpVideo(SOUND_ID);
+    expect(finder.isDownloading).toBe(false);
+    await settled();
+    // Stopped before it was asked for.
+    expect(backend.addVideoSound).not.toHaveBeenCalled();
+    expect(backend.stopSoundWork).toHaveBeenLastCalledWith({ type: "adding", soundId: SOUND_ID });
+  });
+
+  it("keeps why it failed beside the button that tries again, where it was asked for", async () => {
+    const { host, finder } = await linkTyped();
+    const first = pendingVideo();
+    finder.addVideo(SOUND_ID, LINK);
+    await settled();
+    first.fail("soundSearchOffline");
+    await settled();
+    expect(finder.videos.additions[SOUND_ID]?.failure?.code).toBe("soundSearchOffline");
+    expect(host.failure).toBeNull();
+    // Another search: the video keeps a row of its own.
+    expect(finder.videos.withoutCard).toEqual([]);
+    finder.type("rain");
+    expect(finder.videos.withoutCard).toHaveLength(1);
+    host.playheadTicks = 0;
+    waitABit();
+    const second = pendingVideo();
+    finder.addVideo(SOUND_ID, LINK);
+    await settled();
+    expect(lastRequest()?.startTicks).toBe(2 * SECOND);
+    expect(finder.isDownloading).toBe(true);
+    second.fail("superseded");
+    await settled();
+    expect(finder.videos.additions).toEqual({});
+    expect(host.failure).toBeNull();
+  });
+
+  it("says why it failed while other sounds are looked for: its row may be scrolled away", async () => {
+    const { host, finder } = await linkTyped();
+    const video = pendingVideo();
+    finder.addVideo(SOUND_ID, LINK);
+    await settled();
+    finder.type("rain");
+    video.fail("soundSearchOffline");
+    await settled();
+    expect(host.failure).not.toBeNull();
+    expect(finder.videos.withoutCard).toHaveLength(1);
+  });
+
+  it("says why it failed when the sheet is closed", async () => {
+    const { host, finder } = await linkTyped();
+    const video = pendingVideo();
+    finder.addVideo(SOUND_ID, LINK);
+    finder.close();
+    await settled();
+    video.fail("videoUnavailable");
+    await settled();
+    expect(host.failure).toBe(translateDesktopText("error.videoUnavailable"));
+  });
+
+  it("is forgotten with its project, whatever still comes", async () => {
+    const { host, finder } = await linkTyped();
+    const video = pendingVideo();
+    finder.addVideo(SOUND_ID, LINK);
+    await settled();
+    host.view = viewAt(0, OPENING + 1);
+    finder.forget();
+    expect(finder.videos).toMatchObject({ typed: null, additions: {} });
+    video.fail("superseded");
+    await settled();
+    expect(host).toMatchObject({ failure: null, notice: null });
+    expect(host.select).not.toHaveBeenCalled();
   });
 });

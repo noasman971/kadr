@@ -3,16 +3,18 @@
 //!
 //! It is added as a sound found on the internet is ([`crate::sound_search`]):
 //! started with the project held, fetched with it let go, and landed only if the
-//! same opening is still there. What differs is in between: yt-dlp fetches the
-//! sound, once the user agreed to its download, and Kadr turns it into MP3. The
-//! file goes beside the project, with its credit; the same link asked again
-//! finds it there.
+//! same opening is still there. What differs is in between: a `VideoSource`
+//! fetches the sound, and Kadr turns it into MP3. The file goes beside the
+//! project, with its credit; the same link asked again finds it there.
 //!
-//! Not on Android, which cannot run yt-dlp.
+//! The source is yt-dlp on a computer, once the user agreed to its download. A
+//! phone cannot run it: its app reads the video's page itself, and gives its
+//! reader to [`SoundSearch::with_video_pages`] (decision record 0162).
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -21,8 +23,15 @@ use kadr_core::time::TimeSpan;
 use kadr_engine::sound_conversion::{SoundConversionError, convert_sound_to_mp3};
 use kadr_media::{MediaBackend, MediaError};
 use kadr_sounds::{
-    LONGEST_VIDEO, SoundCredit, SoundFetchError, SoundProgress, VideoLink, VideoSoundError,
-    VideoSoundStep,
+    LONGEST_VIDEO, ReceivedVideoSound, SoundCredit, SoundFetchError, VideoPages, VideoSoundStep,
+};
+#[cfg(not(target_os = "android"))]
+use kadr_sounds::{SoundProgress, VideoTool};
+/// What an app that reads the videos' pages itself needs
+/// ([`SoundSearch::with_video_pages`]).
+pub use kadr_sounds::{
+    USER_AGENT as VIDEO_PAGE_USER_AGENT, VideoLink, VideoPage, VideoPageReader, VideoPageSound,
+    VideoSoundError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +41,9 @@ use crate::open_project::OpenProject;
 use crate::sound_files::credit_beside;
 use crate::sound_search::{FetchedSound, SoundLanding, SoundSearch, describe, fetch_error};
 
+/// Folder of the programs that read a link, inside the cache folder.
+#[cfg(not(target_os = "android"))]
+const VIDEO_TOOL_FOLDER_NAME: &str = "video-tool";
 /// Folder of the sounds being fetched, inside the cache folder: each has its own
 /// in it, removed at the end.
 const WORK_FOLDER_NAME: &str = "video-sounds";
@@ -43,6 +55,7 @@ const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 3600);
 const LONGEST_VIDEO_SOUND: TimeSpan = TimeSpan::from_whole_seconds(LONGEST_VIDEO.as_secs() + 60);
 /// A yt-dlp older than this may no longer know YouTube's pages: its latest
 /// version is worth a try. A younger one is about the latest.
+#[cfg(not(target_os = "android"))]
 const TOOL_WORTH_UPDATING_AFTER: Duration = Duration::from_secs(24 * 3600);
 /// How many times a folder is removed again: Windows keeps it for a moment after
 /// the program that stood in it was stopped.
@@ -56,8 +69,8 @@ pub struct VideoLinkView {
     /// The id its sound has, to stop its addition.
     pub sound_id: String,
     /// About how many bytes must be downloaded first, once: the programs that
-    /// read a link. `None` when they are there, zero when none exists for this
-    /// computer (the download then says so).
+    /// read a link. `None` when they are there or when the app needs none, zero
+    /// when none exists for this computer (the download then says so).
     pub tool_download_bytes: Option<u64>,
 }
 
@@ -141,19 +154,173 @@ impl VideoSoundAddition {
     }
 }
 
-impl SoundSearch {
-    /// What the link in `text` leads to, `None` when it is not a YouTube
-    /// video's. Asks nothing on the internet.
-    pub fn read_video_link(&self, text: &str) -> Option<VideoLinkView> {
-        let link = VideoLink::read(text)?;
-        let tool_download_bytes = if self.video_tool.is_installed() {
+/// What reads the link of a video and fetches its sound.
+pub(crate) enum VideoSource {
+    /// yt-dlp, which the user agrees to download first.
+    #[cfg(not(target_os = "android"))]
+    Tool(VideoTool),
+    /// The app itself, with a library it holds.
+    Pages(VideoPages),
+}
+
+impl VideoSource {
+    /// yt-dlp on a computer. Nothing on a phone, until its app says how it reads
+    /// a page.
+    pub(crate) fn of_this_platform(cache_folder: &Path) -> Option<Self> {
+        #[cfg(not(target_os = "android"))]
+        {
+            let folder = cache_folder.join(VIDEO_TOOL_FOLDER_NAME);
+            Some(Self::Tool(VideoTool::new(folder)))
+        }
+        #[cfg(target_os = "android")]
+        {
+            let _ = cache_folder;
             None
-        } else {
-            Some(self.video_tool.download_size_in_bytes().unwrap_or(0))
+        }
+    }
+
+    /// The same, downloaded from a server of this computer, for tests.
+    pub(crate) fn on_local_server(cache_folder: &Path, port: u16) -> Option<Self> {
+        #[cfg(not(target_os = "android"))]
+        {
+            let folder = cache_folder.join(VIDEO_TOOL_FOLDER_NAME);
+            Some(Self::Tool(VideoTool::on_local_server(folder, port)))
+        }
+        #[cfg(target_os = "android")]
+        {
+            let _ = (cache_folder, port);
+            None
+        }
+    }
+
+    /// See [`VideoLinkView::tool_download_bytes`].
+    fn download_bytes(&self) -> Option<u64> {
+        match self {
+            #[cfg(not(target_os = "android"))]
+            Self::Tool(tool) if !tool.is_installed() => {
+                Some(tool.download_size_in_bytes().unwrap_or(0))
+            }
+            #[cfg(not(target_os = "android"))]
+            Self::Tool(_) => None,
+            Self::Pages(_) => None,
+        }
+    }
+
+    /// Downloads the programs that read a link, or yt-dlp's latest version, as
+    /// far as the user agreed.
+    fn prepare(
+        &self,
+        choice: VideoToolChoice,
+        wanted: &dyn Fn() -> bool,
+        on_progress: &mut dyn FnMut(VideoSoundProgress),
+    ) -> CommandResult<()> {
+        match self {
+            #[cfg(not(target_os = "android"))]
+            Self::Tool(tool) => prepare_video_tool(tool, choice, wanted, on_progress),
+            Self::Pages(_) => {
+                let _ = (choice, wanted, on_progress);
+                Ok(())
+            }
+        }
+    }
+
+    fn fetch_sound(
+        &self,
+        link: &VideoLink,
+        folder: &Path,
+        wanted: &dyn Fn() -> bool,
+        on_step: &mut dyn FnMut(VideoSoundStep),
+    ) -> CommandResult<ReceivedVideoSound> {
+        match self {
+            #[cfg(not(target_os = "android"))]
+            Self::Tool(tool) => tool.fetch_sound(link, folder, wanted, on_step),
+            Self::Pages(pages) => pages.fetch_sound(link, folder, wanted, on_step),
+        }
+        .map_err(|error| self.video_error(error))
+    }
+
+    fn video_error(&self, error: VideoSoundError) -> CommandError {
+        let code = match error {
+            VideoSoundError::Offline(_) => ErrorCode::SoundSearchOffline,
+            VideoSoundError::Busy(_) => ErrorCode::SoundSourceBusy,
+            VideoSoundError::Unavailable(_) => ErrorCode::VideoUnavailable,
+            VideoSoundError::Live => ErrorCode::VideoIsLive,
+            VideoSoundError::TooLong => ErrorCode::VideoTooLong,
+            VideoSoundError::NotUnderstood(_) if self.is_worth_updating() => {
+                ErrorCode::VideoToolOutdated
+            }
+            VideoSoundError::NotUnderstood(_) => ErrorCode::VideoNotRead,
+            VideoSoundError::ProgramRefused(_) => ErrorCode::VideoToolRefused,
+            VideoSoundError::Stopped => ErrorCode::Superseded,
+            VideoSoundError::File(error) => return fetch_error(SoundFetchError::File(error)),
         };
+        CommandError::new(code, error)
+    }
+
+    /// Whether a later version of what reads the links may do better.
+    fn is_worth_updating(&self) -> bool {
+        match self {
+            #[cfg(not(target_os = "android"))]
+            Self::Tool(tool) => tool.age().unwrap_or_default() > TOOL_WORTH_UPDATING_AFTER,
+            // It comes with the app.
+            Self::Pages(_) => false,
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn prepare_video_tool(
+    tool: &VideoTool,
+    choice: VideoToolChoice,
+    wanted: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(VideoSoundProgress),
+) -> CommandResult<()> {
+    let mut on_progress = |progress: SoundProgress| {
+        on_progress(VideoSoundProgress::DownloadingTool {
+            received_bytes: progress.received_bytes,
+            total_bytes: progress.total_bytes,
+        });
+    };
+    let done = match choice {
+        VideoToolChoice::AsItIs if tool.is_installed() => Ok(()),
+        VideoToolChoice::AsItIs => {
+            return Err(CommandError::new(
+                ErrorCode::VideoToolMissing,
+                "yt-dlp is not there: the user must agree to its download first",
+            ));
+        }
+        VideoToolChoice::MayDownload => tool.install(wanted, &mut on_progress),
+        VideoToolChoice::Update => tool.update(wanted, &mut on_progress),
+    };
+    done.map_err(|error| match error {
+        SoundFetchError::Refused(details) => {
+            CommandError::new(ErrorCode::VideoToolRefused, details)
+        }
+        // An antivirus refuses the file, or takes it away.
+        SoundFetchError::File(error) if error.kind() != ErrorKind::StorageFull => {
+            CommandError::new(ErrorCode::VideoToolRefused, error)
+        }
+        error => fetch_error(error),
+    })
+}
+
+impl SoundSearch {
+    /// Has `reader` read the videos' pages, for an app that holds a library for
+    /// it: no program is downloaded then.
+    #[must_use]
+    pub fn with_video_pages(mut self, reader: Arc<dyn VideoPageReader>) -> Self {
+        self.video_source = Some(VideoSource::Pages(VideoPages::new(reader)));
+        self
+    }
+
+    /// What the link in `text` leads to, `None` when it is not a YouTube
+    /// video's, or when nothing here can read one. Asks nothing on the internet.
+    pub fn read_video_link(&self, text: &str) -> Option<VideoLinkView> {
+        let source = self.video_source.as_ref()?;
+        let link = VideoLink::read(text)?;
         Some(VideoLinkView {
             sound_id: link.sound_id(),
-            tool_download_bytes,
+            tool_download_bytes: source.download_bytes(),
         })
     }
 
@@ -214,15 +381,15 @@ impl SoundSearch {
         }
         let landing = &addition.landing;
         let wanted = || landing.is_still_wanted();
-        self.prepare_video_tool(addition.tool, &wanted, &mut on_progress)?;
+        let source = self.video_source.as_ref().ok_or_else(|| {
+            CommandError::new(ErrorCode::VideoNotRead, "nothing here reads a video's page")
+        })?;
+        source.prepare(addition.tool, &wanted, &mut on_progress)?;
         on_progress(VideoSoundProgress::ReadingLink);
         let folder = WorkFolder::new(&self.cache_folder.join(WORK_FOLDER_NAME));
-        let received = self
-            .video_tool
-            .fetch_sound(&addition.link, &folder.0, &wanted, &mut |step| {
-                on_progress(progress_of(step, &addition.link));
-            })
-            .map_err(|error| self.video_error(error))?;
+        let received = source.fetch_sound(&addition.link, &folder.0, &wanted, &mut |step| {
+            on_progress(progress_of(step, &addition.link));
+        })?;
         on_progress(VideoSoundProgress::Converting { fraction: 0.0 });
         let mp3 = folder.0.join(MP3_FILE_NAME);
         convert_sound_to_mp3(backend, &received.file, &mp3, &wanted, &mut |fraction| {
@@ -236,65 +403,6 @@ impl SoundSearch {
             LONGEST_VIDEO_SOUND,
             FoundSoundLength::UntilTheVideoEnds,
         )
-    }
-
-    /// Downloads the programs that read a link, or yt-dlp's latest version, as
-    /// far as the user agreed.
-    fn prepare_video_tool(
-        &self,
-        choice: VideoToolChoice,
-        wanted: &dyn Fn() -> bool,
-        on_progress: &mut dyn FnMut(VideoSoundProgress),
-    ) -> CommandResult<()> {
-        let mut on_progress = |progress: SoundProgress| {
-            on_progress(VideoSoundProgress::DownloadingTool {
-                received_bytes: progress.received_bytes,
-                total_bytes: progress.total_bytes,
-            });
-        };
-        let done = match choice {
-            VideoToolChoice::AsItIs if self.video_tool.is_installed() => Ok(()),
-            VideoToolChoice::AsItIs => {
-                return Err(CommandError::new(
-                    ErrorCode::VideoToolMissing,
-                    "yt-dlp is not there: the user must agree to its download first",
-                ));
-            }
-            VideoToolChoice::MayDownload => self.video_tool.install(wanted, &mut on_progress),
-            VideoToolChoice::Update => self.video_tool.update(wanted, &mut on_progress),
-        };
-        done.map_err(|error| match error {
-            SoundFetchError::Refused(details) => {
-                CommandError::new(ErrorCode::VideoToolRefused, details)
-            }
-            // An antivirus refuses the file, or takes it away.
-            SoundFetchError::File(error) if error.kind() != ErrorKind::StorageFull => {
-                CommandError::new(ErrorCode::VideoToolRefused, error)
-            }
-            error => fetch_error(error),
-        })
-    }
-
-    fn video_error(&self, error: VideoSoundError) -> CommandError {
-        let code = match error {
-            VideoSoundError::Offline(_) => ErrorCode::SoundSearchOffline,
-            VideoSoundError::Busy(_) => ErrorCode::SoundSourceBusy,
-            VideoSoundError::Unavailable(_) => ErrorCode::VideoUnavailable,
-            VideoSoundError::Live => ErrorCode::VideoIsLive,
-            VideoSoundError::TooLong => ErrorCode::VideoTooLong,
-            VideoSoundError::NotUnderstood(_) => {
-                let age = self.video_tool.age().unwrap_or_default();
-                if age > TOOL_WORTH_UPDATING_AFTER {
-                    ErrorCode::VideoToolOutdated
-                } else {
-                    ErrorCode::VideoNotRead
-                }
-            }
-            VideoSoundError::ProgramRefused(_) => ErrorCode::VideoToolRefused,
-            VideoSoundError::Stopped => ErrorCode::Superseded,
-            VideoSoundError::File(error) => return fetch_error(SoundFetchError::File(error)),
-        };
-        CommandError::new(code, error)
     }
 }
 
@@ -406,6 +514,7 @@ mod video_program;
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::sync::mpsc::Sender;
 
     use kadr_core::media_asset::{AudioFormat, MediaAssetDescription, MediaKind};
     use kadr_core::project::ProjectSettings;
@@ -420,6 +529,7 @@ mod tests {
     use super::video_program::{Turn, VideoProgram};
     use super::*;
     use crate::editing::EditResponse;
+    use crate::sound_search::local_server::{Answer, LocalServer};
     use crate::sound_search::{SoundWork, project_sound_credits};
 
     const LINK: &str = "https://youtu.be/aqz-KE-bpKQ";
@@ -521,7 +631,10 @@ mod tests {
             let programs = folder.path().join("programs");
             let program = VideoProgram::always(&programs, turn);
             let mut sounds = SoundSearch::on_local_server(&folder.path().join("cache"), 0);
-            sounds.video_tool = VideoTool::stand_in(programs, program.path.clone());
+            sounds.video_source = Some(VideoSource::Tool(VideoTool::stand_in(
+                programs,
+                program.path.clone(),
+            )));
             let settings = ProjectSettings::landscape_1080p();
             let project_file = folder.path().join("Trip.kadr");
             Self {
@@ -715,10 +828,82 @@ mod tests {
         );
 
         let empty = scene.folder.path().join("empty");
-        scene.sounds.video_tool = VideoTool::on_local_server(empty, 0);
+        scene.sounds.video_source = Some(VideoSource::Tool(VideoTool::on_local_server(empty, 0)));
         let view = scene.sounds.read_video_link(LINK).unwrap();
         assert!(view.tool_download_bytes.unwrap() > 20_000_000);
         assert_eq!(code_of(scene.add()), ErrorCode::VideoToolMissing);
+    }
+
+    /// Reads every page as the one it was given, or refuses it.
+    struct OnePage(Option<VideoPage>);
+
+    impl VideoPageReader for OnePage {
+        fn read_page(&self, _: &VideoLink, answer: Sender<Result<VideoPage, VideoSoundError>>) {
+            let page = self
+                .0
+                .clone()
+                .ok_or_else(|| VideoSoundError::NotUnderstood("a new page".to_string()));
+            answer.send(page).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_app_that_reads_the_pages_itself_downloads_no_program() {
+        let server = LocalServer::start();
+        server.at("/140", Answer::new("audio/mp4", b"aac".as_slice()));
+        let page = VideoPage {
+            title: "Big Buck Bunny".to_string(),
+            author: "Blender".to_string(),
+            duration_in_seconds: 635.0,
+            licence: "Creative Commons Attribution licence (reuse allowed)".to_string(),
+            is_live: false,
+            sounds: vec![VideoPageSound {
+                address: server.address("/140"),
+                is_aac: true,
+                bit_rate: 128,
+                channel_count: 2,
+                is_original: true,
+            }],
+        };
+        let mut scene = Scene::new(&Turn::fails_with("ERROR: never asked"));
+        let read_by = |reader: OnePage| {
+            Some(VideoSource::Pages(VideoPages::on_local_server(
+                Arc::new(reader),
+                server.port,
+                1_000_000,
+            )))
+        };
+        scene.sounds.video_source = read_by(OnePage(Some(page)));
+        let view = scene.sounds.read_video_link(LINK).unwrap();
+        assert_eq!(view.tool_download_bytes, None);
+        let (_, steps) = scene.add().unwrap();
+        assert_eq!(steps[0], VideoSoundProgress::ReadingLink);
+        assert!(matches!(
+            &steps[1],
+            VideoSoundProgress::Found {
+                needs_credit: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            scene.names_in(&scene.sounds_folder()),
+            [FILE.to_string(), format!("{FILE}.credit.json")]
+        );
+        assert_eq!(scene.names_in(&scene.work_folder()), [""; 0]);
+
+        // No program to bring up to date: a page not understood is said as it is.
+        let mut scene = Scene::new(&Turn::fails_with("ERROR: never asked"));
+        scene.sounds.video_source = read_by(OnePage(None));
+        assert_eq!(code_of(scene.add()), ErrorCode::VideoNotRead);
+        scene.assert_nothing_left();
+    }
+
+    #[test]
+    fn an_app_that_reads_no_link_says_so() {
+        let mut scene = Scene::new(&Turn::gives("aac"));
+        scene.sounds.video_source = None;
+        assert_eq!(scene.sounds.read_video_link(LINK), None);
+        assert_eq!(code_of(scene.add()), ErrorCode::VideoNotRead);
     }
 
     #[test]

@@ -13,6 +13,12 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // Only for the library that reads YouTube's pages, which is nowhere else.
+        // Its files are checked: gradle/verification-metadata.xml.
+        exclusiveContent {
+            forRepository { maven("https://jitpack.io") }
+            filter { includeGroup("com.github.TeamNewPipe") }
+        }
     }
 }
 

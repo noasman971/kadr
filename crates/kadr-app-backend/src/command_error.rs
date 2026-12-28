@@ -139,7 +139,8 @@ pub enum ErrorCode {
     /// A video could not be read, and yt-dlp was downloaded a while ago: its
     /// latest version may read it.
     VideoToolOutdated,
-    /// A video could not be read, even with yt-dlp's latest version.
+    /// A video could not be read, and there is no newer version to read it with:
+    /// yt-dlp's latest on a computer, the app's own library on a phone.
     VideoNotRead,
     /// A video is private, deleted, or limited to some ages or countries.
     VideoUnavailable,

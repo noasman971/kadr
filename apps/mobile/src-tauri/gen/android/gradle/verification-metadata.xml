@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  NewPipeExtractor comes from jitpack.io, which builds it from its source: its files must be
+  those that were tried. Everything else comes from Google's repository and Maven Central, and is
+  not checked here.
+
+  For a new version, write the checksums that the failed build prints, after looking at the
+  release's changes (docs/android.md, "The link of a YouTube video").
+-->
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="https://schema.gradle.org/dependency-verification https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">
+   <configuration>
+      <verify-metadata>true</verify-metadata>
+      <verify-signatures>false</verify-signatures>
+      <trusted-artifacts>
+         <trust group="^(?!com\.github\.TeamNewPipe$).*$" regex="true"/>
+      </trusted-artifacts>
+   </configuration>
+   <components>
+      <component group="com.github.TeamNewPipe" name="NewPipeExtractor" version="v0.27.2">
+         <artifact name="NewPipeExtractor-v0.27.2.jar">
+            <sha256 value="5550a096003a43b8030fd08a7f3fe7e29c4e6a70e9ae857e4984f61a7b730e3f" origin="Tried on 2026-12-28"/>
+         </artifact>
+         <artifact name="NewPipeExtractor-v0.27.2.module">
+            <sha256 value="2fee2654bb92f6a131659f15edc61acb48b3526c8b04ee73519df3b12dc3a42b" origin="Tried on 2026-12-28"/>
+         </artifact>
+         <artifact name="NewPipeExtractor-v0.27.2.pom">
+            <sha256 value="5ef0c5455f93d9c83ae40c8b6d8205d987dccf21ed096ebaf5185129b0482d50" origin="Tried on 2026-12-28"/>
+         </artifact>
+      </component>
+      <component group="com.github.TeamNewPipe" name="nanojson" version="e9d656ddb49a412a5a0a5d5ef20ca7ef09549996">
+         <artifact name="nanojson-e9d656ddb49a412a5a0a5d5ef20ca7ef09549996.jar">
+            <sha256 value="d495881a322b3c72e5d43284afd7d7021520028ca8b7c6ba861e3fd8d90614d5" origin="Tried on 2026-12-28"/>
+         </artifact>
+         <artifact name="nanojson-e9d656ddb49a412a5a0a5d5ef20ca7ef09549996.pom">
+            <sha256 value="310e6d4dc5dadc3d095d588e8edd2c063ebcdde8e4d5469b82f9f1fa32b647b1" origin="Tried on 2026-12-28"/>
+         </artifact>
+      </component>
+   </components>
+</verification-metadata>

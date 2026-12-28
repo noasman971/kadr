@@ -24,12 +24,10 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use crate::download::SoundProgress;
-use crate::found_sound::FoundSound;
 use crate::video_link::{VideoFacts, VideoLink};
+use crate::video_sound::{LONGEST_VIDEO, ReceivedVideoSound, VideoSoundError, VideoSoundStep};
 use crate::video_tool::VideoTool;
 
-/// A longer video is refused: its sound would take minutes to turn into MP3.
-pub const LONGEST_VIDEO: Duration = Duration::from_secs(2 * 3600);
 /// Its best sound of two channels, AAC first: every version of FFmpeg reads it.
 const WANTED_SOUND: &str =
     "bestaudio[ext=m4a][audio_channels<=2]/bestaudio[audio_channels<=2]/bestaudio/best";
@@ -41,6 +39,12 @@ const ERROR_MARK: &str = "ERROR:";
 const SOUND_FILE_STEM: &str = "sound";
 /// Where the program puts what it unpacks, inside the folder made for it.
 const TEMPORARY_FOLDER_NAME: &str = "tmp";
+/// How many times yt-dlp is run without the engine while YouTube refuses the
+/// address of the sound, which it does for some of the visits, drawn anew each
+/// time (decision record 0162): seconds, when the engine takes up to a minute.
+const MOST_QUICK_RUNS: u32 = 3;
+/// How yt-dlp says that the address was refused.
+const REFUSED_ADDRESS: &str = "HTTP Error 403";
 /// How often a wait looks whether the sound is still wanted.
 const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 /// A program that says nothing for this long will say nothing more. It starts in
@@ -51,56 +55,6 @@ const LONGEST_HOLD: Duration = Duration::from_secs(5);
 /// Keeps Windows from opening a console.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Why a video's sound could not be fetched. The texts are yt-dlp's, in English.
-#[derive(Debug, thiserror::Error)]
-pub enum VideoSoundError {
-    /// The computer has no connection.
-    #[error("no connection: {0}")]
-    Offline(String),
-    /// YouTube refuses to answer for a while, or answers too slowly.
-    #[error("{0}")]
-    Busy(String),
-    /// The video is private, deleted, or limited to some ages or countries.
-    #[error("{0}")]
-    Unavailable(String),
-    /// The video is a live, or has not started.
-    #[error("the video is a live, or has not started")]
-    Live,
-    /// The video lasts more than [`LONGEST_VIDEO`].
-    #[error("the video lasts more than two hours")]
-    TooLong,
-    /// yt-dlp did not manage: YouTube's pages probably changed.
-    #[error("{0}")]
-    NotUnderstood(String),
-    /// yt-dlp could not be started: gone, or blocked.
-    #[error("yt-dlp could not be started: {0}")]
-    ProgramRefused(String),
-    /// Nobody wants it any more.
-    #[error("stopped")]
-    Stopped,
-    /// A file could not be written.
-    #[error("{0}")]
-    File(#[from] io::Error),
-}
-
-/// What is told while a video's sound is fetched.
-#[derive(Debug, Clone, PartialEq)]
-pub enum VideoSoundStep {
-    /// What the video is.
-    Found(VideoFacts),
-    /// How much of its sound is there.
-    Received(SoundProgress),
-}
-
-/// The sound of a video, as YouTube keeps it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReceivedVideoSound {
-    /// What it is, to name and credit it.
-    pub sound: FoundSound,
-    /// Its file, inside the folder given.
-    pub file: PathBuf,
-}
 
 impl VideoTool {
     /// Fetches the sound of the video of `link` into `folder`, an empty folder
@@ -117,15 +71,20 @@ impl VideoTool {
         on_step: &mut dyn FnMut(VideoSoundStep),
     ) -> Result<ReceivedVideoSound, VideoSoundError> {
         fs::create_dir_all(folder.join(TEMPORARY_FOLDER_NAME))?;
-        match self.fetch_once(link, folder, Engine::None, wanted, on_step) {
-            Err(VideoSoundError::NotUnderstood(_)) => {
-                // It would go on from what the first run left, in another form.
-                for path in sound_files(folder) {
-                    fs::remove_file(path)?;
-                }
-                self.fetch_once(link, folder, Engine::QuickJs, wanted, on_step)
+        let mut quick_runs = 0;
+        loop {
+            let message = match self.fetch_once(link, folder, Engine::None, wanted, on_step) {
+                Err(VideoSoundError::NotUnderstood(message)) => message,
+                result => return result,
+            };
+            quick_runs += 1;
+            // The next run would go on from what this one left, in another form.
+            for path in sound_files(folder) {
+                fs::remove_file(path)?;
             }
-            result => result,
+            if quick_runs == MOST_QUICK_RUNS || !message.contains(REFUSED_ADDRESS) {
+                return self.fetch_once(link, folder, Engine::QuickJs, wanted, on_step);
+            }
         }
     }
 

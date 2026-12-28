@@ -864,6 +864,11 @@ clip at the playhead, without leaving Kadr.
     for YouTube, the button is *Update yt-dlp and try again*; when the programs are not
     there, it is *Download and add* again, with the sentence that says what.
   - The link of another site gets one sentence: only YouTube videos can be read here.
+  - **On the phone** (decision record 0162), the field of *Music and sounds* does the same.
+    A link pasted there puts the keyboard away, for its card to be seen. Nothing has to be
+    downloaded first. A video whose sound is on its way keeps a row above the list when a
+    search or another link takes the card's place. Once the sheet is closed, the line at the
+    top of the editor says how far it is, as for the other sounds.
 - **End with the video**, in the menu of a sound that goes on after the last picture,
   ends it there with a fade.
 

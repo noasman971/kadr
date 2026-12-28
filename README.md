@@ -239,7 +239,8 @@ subscription is enough.** Kadr never sends anything to Anthropic. The only
 words that leave your computer are those you type in the *Sounds* tab, sent to three
 public sound sites (archive.org, incompetech.com, Wikimedia Commons), without an account.
 A YouTube link pasted there is read at YouTube by yt-dlp, a free program that Kadr
-downloads from github.com the first time, after asking.
+downloads from github.com the first time, after asking (on the phone, by a library that
+comes with the app).
 
 **Your videos stay on your computer.** A video attached to the conversation is *not*
 passed to Kadr. Tell Claude the name of the file or the folder it is in; Claude finds
