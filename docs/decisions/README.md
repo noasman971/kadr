@@ -90,6 +90,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0158](0158-ready-looks.md) | Ready-made looks, computed by Kadr, seen on the user's own picture | Accepted |
 | [0159](0159-placing-in-the-preview.md) | Moving, resizing and turning with the mouse in the computer's preview: the geometry shared with the phone, the gestures not, the picture drawn as the edit would leave it, what lines up is the clip's own place, one edit when the button is let go | Accepted |
 | [0160](0160-copying-what-is-not-edited.md) | Exports that copy the parts of the videos nothing changes, without encoding them again: a choice, one description of the track for copied and encoded pictures, the ordinary export when a copy fails | Accepted |
+| [0161](0161-the-sound-of-a-youtube-link.md) | The sound of a YouTube video from its link, as an MP3 file: yt-dlp downloaded once from its own releases when the user agrees, never shipped with Kadr, and the encoder of Kadr's MP3 exports; on a computer only for now | Accepted |
 
 ## Template
 

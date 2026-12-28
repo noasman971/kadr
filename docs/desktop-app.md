@@ -127,6 +127,7 @@ search for sounds.
 | `media_workers.rs` | The preview and thumbnail threads, which own their decoders (FFmpeg's are not `Send`). The preview thread renders only the newest waiting request. Both read proxies when they are ready, and close their files on request. Dropping a worker ends its thread and waits for it; tests (`AppState::for_tests`) give the preview the CPU renderer, so they open no GPU |
 | `proxy_jobs.rs` | Proxies of heavy videos: a thread that checks each new video, another that makes proxies one at a time, and their states sent to the front end (decision records 0055 and 0077) |
 | `sound_search.rs`, `sound_files.rs` (shared, feature `sound-search`) | Music and sound effects looked for on the internet with `kadr-sounds`, added to the project and credited (decision record 0156) |
+| `video_sounds.rs` (shared, feature `sound-search`, not on Android) | The sound of a YouTube video from its link: yt-dlp run by `kadr-sounds`, turned into MP3 by the engine, added as the sounds found are (decision record 0161) |
 | `binary_messages.rs` | The byte layouts of frames, thumbnails, waveforms and sound |
 | `commands/` | The Tauri commands, thin calls into the above and `kadr-engine` |
 | `recent_projects.rs` | The home screen's list, in the app's configuration folder |
@@ -820,7 +821,7 @@ show) and `sounds/soundListener.ts` (one sound at a time). The back end is
   (`superseded`, ignored), and no file is left. A download cut in the middle is
   `soundDownloadStopped`: asking again goes on from there.
 - **Landing:** the new clip is selected only if the user did nothing else meanwhile
-  (`isStillFollowed` in `state/soundSearch.svelte.ts`: same selection, focus not
+  (`isStillFollowed` in `state/soundLanding.ts`: same selection, focus not
   outside the tab, no blur or colour being picked). Anything that changes the selection
   by itself needs the same care: it closes the inspector's fields, and the next letters
   typed become shortcuts.
@@ -833,10 +834,20 @@ show) and `sounds/soundListener.ts` (one sound at a time). The back end is
   made from the project as it is then (`creditsText`).
 - **End with the video** (`fitSoundToVideo`) is an ordinary edit, offered by the menu of a
   sound that goes on after the last picture (`sounds/endWithVideo.ts`).
+- **A YouTube link** (decision record 0161): `sounds/videoLink.ts` tells a link from words,
+  `SoundSearch.type` then searches nothing, and `state/videoSounds.svelte.ts` asks
+  `read_video_link` what it leads to (nothing is asked on the internet) and runs
+  `add_video_sound`, whose channel sends each step: `downloadingTool`, `readingLink`,
+  `found`, `downloading`, `converting`. The back end is `kadr-app-backend`'s
+  `video_sounds.rs`, whose additions are the same as the sounds' (`SoundLanding`): the same
+  `stop_sound_work`, the same landing. `tool` in the request says what the user agreed to:
+  nothing (`asItIs`), the first download (`mayDownload`), or yt-dlp's latest version
+  (`update`).
 - **Trying it without the sites** (debug builds only): with `KADR_SOUND_SITES_PORT` set to
   the port of a server on `127.0.0.1`, each site is a folder of it
   (`/archive.org/…`, `/incompetech.com/…`, `/commons.wikimedia.org/…`), as in the tests
-  (`crates/kadr-sounds/tests/support/`).
+  (`crates/kadr-sounds/tests/support/`). yt-dlp and QuickJS-ng then come from
+  `/github.com/…`; what yt-dlp does is its own, and it asks YouTube.
 
 ## Export
 

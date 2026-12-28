@@ -105,7 +105,8 @@ It is the source of truth for scope, phases and rules.
   the HDR colours. 0073 and 0074 are large videos on a phone. 0148 is the timeline's
   magnet and the vibrations, 0149 the blur's zoom. The speed work of 2026-12-24 took
   0075 to 0079 and 0127, the features of the night after 0156 to 0159: both blocks are
-  full. 0160 is the export that copies what is not edited: the next record is 0161.
+  full. 0160 is the export that copies what is not edited, 0161 the sound of a YouTube
+  link: the next record is 0162.
 
 ## Commands
 
@@ -1255,6 +1256,15 @@ Details: [docs/architecture.md](docs/architecture.md).
   reach the sites. The page only names a sound by its id: never let a command take an
   address. A French word that finds no sound goes in `kadr-sounds/src/vocabulary.rs`, in
   the singular and without accents.
+- **A YouTube link** (decision 0161) goes through `VideoLink`, which keeps the video's name
+  alone: never hand what was pasted to yt-dlp. A new option of its command line goes in
+  `kadr-sounds/src/video_reading.rs`, with `--ignore-config` and `--no-plugin-dirs` kept.
+  yt-dlp's Windows program starts a second copy of itself: stop it through
+  `RunningProgram`, which ends the whole tree. Its errors are recognised by their words
+  (`meaning_of`), which change with its versions. Tests use the stand-in script of
+  `kadr-sounds/tests/support/video_program.rs`, never YouTube.
+- An addition of a sound is a `SoundLanding` (`sound_search.rs`): a new way of bringing a
+  sound into the project starts one, or closing the project would not stop it.
 - A found sound is an ordinary media with `<file>.credit.json` beside it, nothing in the
   `.kadr` file: code that copies or moves a project's media must take that file too, or
   the credits are no longer listed.

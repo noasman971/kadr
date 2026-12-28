@@ -65,7 +65,7 @@ Shown when the app starts, and when the user clicks the Kadr logo in the editor.
 | Area | Content |
 |---|---|
 | **Top bar** | Logo (back to Home), project name (rename in place), save state, undo and redo (tooltip names the step: "Undo: split clip"), project format chip (opens the project in the inspector), shortcuts `?`, settings, **Export** |
-| **Library** (left) | *Media* tab: imported files as thumbnails with kind icon, length, a check when used in the timeline, and a **+** to add at the end. *Sounds* tab: music and sound effects found on the internet. *Text* tab: title styles, subtitles, and every text template and effect as a moving tile. *Transitions* tab: every transition as a moving tile |
+| **Library** (left) | *Media* tab: imported files as thumbnails with kind icon, length, a check when used in the timeline, and a **+** to add at the end. *Sounds* tab: music and sound effects found on the internet, and the sound of a YouTube video from its link. *Text* tab: title styles, subtitles, and every text template and effect as a moving tile. *Transitions* tab: every transition as a moving tile |
 | **Preview** (centre) | The project frame at the playhead, letterboxed to the project format. Transport: timecode, go to start, previous frame, play/pause, next frame, go to end, preview quality |
 | **Inspector** (right) | The selected clip's settings, in folding sections; the project's settings when nothing is selected |
 | **Timeline** (bottom) | Toolbar (split, delete, add a title, snapping, zoom, fit), ruler, track headers, tracks, playhead |
@@ -807,7 +807,7 @@ keeping the pitch) and 0112 (beats).
 Decision record 0156. The library's *Sounds* tab: a genre, a mood or a noise becomes a
 clip at the playhead, without leaving Kadr.
 
-- **Searching.** One field (*"Genre, mood or sound"*), two kinds (*Music*, *Sound
+- **Searching.** One field (*"Sound or YouTube link"*), two kinds (*Music*, *Sound
   effects*) and a few suggestions that search in one click. Results come as one types,
   in French or in English. Rows are added under those there: none moves under the
   pointer. *More results* goes on.
@@ -846,6 +846,24 @@ clip at the playhead, without leaving Kadr.
 - **Without a connection**, sound effects are still found (their names come with Kadr),
   as is music searched lately; the tab says that there is no connection.
 - *Import my file* opens the usual file chooser.
+- **A YouTube link** (decision record 0161), typed or pasted in the field, is not searched:
+  a card takes the place of the list, with one button, *Add as MP3*, that puts the video's
+  sound at the playhead. Ctrl+V of such a link anywhere in the editor opens the tab on it.
+  - The first time, the card says what must be downloaded for that (yt-dlp and QuickJS,
+    their size, github.com), and the button says *Download and add*. Enter in the field
+    only goes to the button: a download is never started by habit.
+  - The card then says what is being done (*Reading the link*, *Downloading the sound*,
+    *Converting to MP3*) and how far, with the ring that stops it. Another link or a search
+    sends it to the bottom of the tab, where it goes on.
+  - One sentence under the card, always, says what it is for: one's own videos and free
+    music.
+  - Once added, a notice says the title and the folder of the MP3 file, and the field is
+    empty again. When the video asks for a credit, it says that instead.
+  - A failure is said in the card, in words that tell what to do (*private, deleted or
+    limited*, *a live*, *more than two hours*), with *Try again*. When yt-dlp may be too old
+    for YouTube, the button is *Update yt-dlp and try again*; when the programs are not
+    there, it is *Download and add* again, with the sentence that says what.
+  - The link of another site gets one sentence: only YouTube videos can be read here.
 - **End with the video**, in the menu of a sound that goes on after the last picture,
   ends it there with a fade.
 

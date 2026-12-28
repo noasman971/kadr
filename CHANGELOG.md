@@ -8,6 +8,16 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (the sound of a YouTube video)
+
+- On the computer, paste the link of a YouTube video in the *Sounds* tab, or press Ctrl+V
+  anywhere in the editor: one button adds its sound at the playhead, as an MP3 file beside
+  the project. For your own videos and free music: YouTube forbids downloading anything
+  else (decision record 0161).
+- The first time, Kadr asks before it downloads yt-dlp and QuickJS from github.com, the free
+  programs that read these links. When YouTube changes and a video is no longer read, a
+  button updates yt-dlp.
+
 ### Added (exports that copy what is not edited)
 
 - *Copy what is not edited*, in the export window on the computer and in the export panel
