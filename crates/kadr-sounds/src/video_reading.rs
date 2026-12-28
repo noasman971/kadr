@@ -141,6 +141,9 @@ impl VideoTool {
         let mut program = RunningProgram::start(self.command(link, folder, engine), wanted)?;
         let mut facts = None;
         let mut error = String::new();
+        // What it says otherwise tells why, when it ends without an error of its
+        // own: it was stopped by the system, or its file is damaged.
+        let mut last_words = String::new();
         while let Some(line) = program.next_line(wanted)? {
             if let Some(json) = line.strip_prefix(FACTS_MARK) {
                 let told: ToldVideo = serde_json::from_str(json)
@@ -156,6 +159,8 @@ impl VideoTool {
                 }
             } else if line.starts_with(ERROR_MARK) {
                 error = line;
+            } else if !line.trim().is_empty() {
+                last_words = line;
             }
         }
         let status = program.wait()?;
@@ -165,7 +170,7 @@ impl VideoTool {
                 file,
             }),
             _ if error.is_empty() => Err(VideoSoundError::NotUnderstood(format!(
-                "yt-dlp ended without a word ({status})"
+                "yt-dlp ended without an error of its own ({status}): {last_words}"
             ))),
             _ => Err(meaning_of(&error)),
         }
