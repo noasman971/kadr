@@ -26,6 +26,8 @@ pub enum SoundSite {
     InternetArchive,
     /// commons.wikimedia.org: sound effects.
     WikimediaCommons,
+    /// youtube.com: the sound of a video whose link was given. Never searched.
+    YouTube,
 }
 
 /// A sound found, with everything an interface shows of it. The address of its

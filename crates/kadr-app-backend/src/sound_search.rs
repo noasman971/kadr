@@ -15,7 +15,8 @@
 //!   ([`project_sound_credits`]).
 //!
 //! The page only names sounds by the ids it was given: it can ask for no
-//! address of its own.
+//! address of its own. The one it may give, a YouTube video's link, is
+//! `video_sounds`' work (decision record 0161), whose additions land as these do.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -35,6 +36,8 @@ use kadr_sounds::{
 };
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_os = "android"))]
+use kadr_sounds::VideoTool;
 pub use kadr_sounds::{SoundProgress, SoundSearchEvent};
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
@@ -56,6 +59,10 @@ const UNHEARD_END: TimeSpan = TimeSpan::from_milliseconds(100);
 /// of the real sites: checks then need no network.
 #[cfg(debug_assertions)]
 const LOCAL_SITES_VARIABLE: &str = "KADR_SOUND_SITES_PORT";
+
+/// Folder of the programs that read a video's link, inside the cache folder.
+#[cfg(not(target_os = "android"))]
+const VIDEO_TOOL_FOLDER_NAME: &str = "video-tool";
 
 /// A search the page asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -139,7 +146,12 @@ pub struct SoundSearch {
     library: SoundLibrary,
     searches: LatestOnly,
     listenings: LatestOnly,
-    additions: RunningAdditions,
+    pub(crate) additions: RunningAdditions,
+    /// What reads a video's link, and the folder it works in.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) video_tool: VideoTool,
+    #[cfg(not(target_os = "android"))]
+    pub(crate) cache_folder: PathBuf,
     /// The sounds the page was given, by id.
     known_sounds: Mutex<HashMap<String, FoundSound>>,
     /// The sounds listened to, the last one at the end.
@@ -157,18 +169,30 @@ impl SoundSearch {
         {
             return Self::on_local_server(cache_folder, port);
         }
-        Self::with_library(SoundLibrary::new(cache_folder))
+        Self {
+            #[cfg(not(target_os = "android"))]
+            video_tool: VideoTool::new(cache_folder.join(VIDEO_TOOL_FOLDER_NAME)),
+            #[cfg(not(target_os = "android"))]
+            cache_folder: cache_folder.to_path_buf(),
+            library: SoundLibrary::new(cache_folder),
+            searches: LatestOnly::default(),
+            listenings: LatestOnly::default(),
+            additions: RunningAdditions::default(),
+            known_sounds: Mutex::default(),
+            heard_sounds: Mutex::default(),
+        }
     }
 
     /// Asks a server of this computer that plays the sites, for tests (see
     /// `SoundLibrary::on_local_server`).
     pub fn on_local_server(cache_folder: &Path, port: u16) -> Self {
-        Self::with_library(SoundLibrary::on_local_server(cache_folder, port))
-    }
-
-    fn with_library(library: SoundLibrary) -> Self {
+        // Not made from `new`, which comes here when the variable is set.
         Self {
-            library,
+            #[cfg(not(target_os = "android"))]
+            video_tool: VideoTool::on_local_server(cache_folder.join(VIDEO_TOOL_FOLDER_NAME), port),
+            #[cfg(not(target_os = "android"))]
+            cache_folder: cache_folder.to_path_buf(),
+            library: SoundLibrary::on_local_server(cache_folder, port),
             searches: LatestOnly::default(),
             listenings: LatestOnly::default(),
             additions: RunningAdditions::default(),
@@ -251,20 +275,16 @@ impl SoundSearch {
         request: &AddFoundSoundRequest,
         sounds_folder: PathBuf,
     ) -> CommandResult<SoundAddition> {
-        let (project, opening_identity) =
-            open_project.snapshot_of_shown_opening(Some(request.opening_identity))?;
         let sound = self.known_sound(&request.sound_id)?;
-        let ticket = self.additions.start(&sound.id).ok_or_else(|| {
-            CommandError::new(ErrorCode::Superseded, "this sound is being added already")
-        })?;
-        Ok(SoundAddition {
-            sound,
-            project,
-            opening_identity,
+        let landing = SoundLanding::start(
+            &self.additions,
+            open_project,
+            &sound.id,
+            request.start_ticks,
+            request.opening_identity,
             sounds_folder,
-            start: Timestamp::from_ticks(request.start_ticks),
-            ticket,
-        })
+        )?;
+        Ok(SoundAddition { sound, landing })
     }
 
     /// Puts the file of `addition` in its folder, fetched unless it is there
@@ -283,31 +303,34 @@ impl SoundSearch {
         backend: &dyn MediaBackend,
         mut on_progress: impl FnMut(SoundAdditionProgress),
     ) -> CommandResult<FetchedSound> {
-        if let Some(path) = addition.file_already_there()
-            && let Ok(description) = describe(backend, &path, &addition.sound)
+        let length = match addition.sound.kind {
+            SoundKind::Music => FoundSoundLength::UntilTheVideoEnds,
+            SoundKind::Effects => FoundSoundLength::Whole,
+        };
+        if let Some(path) = addition.landing.file_already_there(&addition.sound.id)
+            && let Ok(description) = describe(
+                backend,
+                &path,
+                &display_name_of(&addition.sound),
+                LONGEST_SOUND,
+            )
         {
             return Ok(FetchedSound {
                 description,
+                length,
                 file_to_remove: None,
             });
         }
         let received = self.download(addition, &mut on_progress)?;
-        let credit = SoundCredit::of(&addition.sound, SystemTime::now());
-        let path = move_into(&addition.sounds_folder, &received, &addition.sound, &credit)
-            .map_err(|error| file_error(&error))?;
-        // Removed when dropped, unless it lands in the project.
-        let file_to_remove = Some(MadeFile(path.clone()));
-        match describe(backend, &path, &addition.sound) {
-            Ok(description) => Ok(FetchedSound {
-                description,
-                file_to_remove,
-            }),
-            Err(error) => {
-                // Asking again must not find the same bytes.
-                self.forget_heard(&addition.sound.id);
-                Err(error)
-            }
+        let kept =
+            addition
+                .landing
+                .keep_file(backend, &received, &addition.sound, LONGEST_SOUND, length);
+        if kept.is_err() {
+            // Asking again must not find the same bytes.
+            self.forget_heard(&addition.sound.id);
         }
+        kept
     }
 
     /// Stops what `work` names.
@@ -380,6 +403,24 @@ impl SoundSearch {
 /// sound cannot be added a second time.
 pub struct SoundAddition {
     sound: FoundSound,
+    landing: SoundLanding,
+}
+
+impl SoundAddition {
+    /// Whether the user, or whatever closed the project, did not stop it.
+    pub fn is_still_wanted(&self) -> bool {
+        self.landing.is_still_wanted()
+    }
+
+    /// Where the sound goes.
+    pub fn landing(&self) -> &SoundLanding {
+        &self.landing
+    }
+}
+
+/// Where a sound being added goes: the opening of the project it was asked for,
+/// the moment it starts, and the folder of its file.
+pub struct SoundLanding {
     project: Arc<Project>,
     opening_identity: u64,
     sounds_folder: PathBuf,
@@ -387,28 +428,77 @@ pub struct SoundAddition {
     ticket: AdditionTicket,
 }
 
-impl SoundAddition {
+impl SoundLanding {
+    /// The landing of the sound `sound_id`, one of `additions` until it is
+    /// dropped. See [`SoundSearch::start_adding`] for when to call it.
+    pub(crate) fn start(
+        additions: &RunningAdditions,
+        open_project: &OpenProject,
+        sound_id: &str,
+        start_ticks: u64,
+        opening_identity: u64,
+        sounds_folder: PathBuf,
+    ) -> CommandResult<Self> {
+        let (project, opening_identity) =
+            open_project.snapshot_of_shown_opening(Some(opening_identity))?;
+        let ticket = additions.start(sound_id).ok_or_else(|| {
+            CommandError::new(ErrorCode::Superseded, "this sound is being added already")
+        })?;
+        Ok(Self {
+            project,
+            opening_identity,
+            sounds_folder,
+            start: Timestamp::from_ticks(start_ticks),
+            ticket,
+        })
+    }
+
     /// Whether the user, or whatever closed the project, did not stop it.
-    pub fn is_still_wanted(&self) -> bool {
+    pub(crate) fn is_still_wanted(&self) -> bool {
         self.ticket.is_wanted.load(Ordering::SeqCst)
     }
 
-    fn file_already_there(&self) -> Option<PathBuf> {
+    /// Moves the MP3 file `received` into the folder, with its credit, and checks
+    /// that Kadr can play it. Nothing is left of it otherwise.
+    pub(crate) fn keep_file(
+        &self,
+        backend: &dyn MediaBackend,
+        received: &Path,
+        sound: &FoundSound,
+        longest: TimeSpan,
+        length: FoundSoundLength,
+    ) -> CommandResult<FetchedSound> {
+        let credit = SoundCredit::of(sound, SystemTime::now());
+        let path = move_into(&self.sounds_folder, received, sound, &credit)
+            .map_err(|error| file_error(&error))?;
+        // Removed when dropped, unless it lands in the project.
+        let file_to_remove = Some(MadeFile(path.clone()));
+        Ok(FetchedSound {
+            description: describe(backend, &path, &display_name_of(sound), longest)?,
+            length,
+            file_to_remove,
+        })
+    }
+
+    /// The file of the sound `sound_id`, when an earlier addition left it.
+    pub(crate) fn file_already_there(&self, sound_id: &str) -> Option<PathBuf> {
         let media_files = self
             .project
             .media_assets()
             .iter()
             .filter(|media| media.description.kind == MediaKind::Audio)
             .map(|media| media.description.file_path.as_path());
-        file_already_there(&self.sound.id, media_files, &self.sounds_folder)
+        file_already_there(sound_id, media_files, &self.sounds_folder)
     }
 }
 
 /// A sound whose file is on the device and can be played. Its file is removed
 /// if it never lands in the project.
 pub struct FetchedSound {
-    description: MediaAssetDescription,
-    file_to_remove: Option<MadeFile>,
+    pub(crate) description: MediaAssetDescription,
+    /// Whether it ends with the video.
+    pub(crate) length: FoundSoundLength,
+    pub(crate) file_to_remove: Option<MadeFile>,
 }
 
 impl FetchedSound {
@@ -425,22 +515,18 @@ impl FetchedSound {
     pub fn add_to(
         self,
         open_project: &mut OpenProject,
-        addition: &SoundAddition,
+        landing: &SoundLanding,
     ) -> CommandResult<EditResponse> {
-        if !addition.is_still_wanted() {
+        if !landing.is_still_wanted() {
             return Err(CommandError::new(
                 ErrorCode::Superseded,
                 "the addition was stopped",
             ));
         }
-        open_project.check_shown_opening(Some(addition.opening_identity))?;
-        let length = match addition.sound.kind {
-            SoundKind::Music => FoundSoundLength::UntilTheVideoEnds,
-            SoundKind::Effects => FoundSoundLength::Whole,
-        };
+        open_project.check_shown_opening(Some(landing.opening_identity))?;
         let outcome = open_project.edit(|session, _| {
-            let start = start_still_in_video(&addition.project, session.project(), addition.start);
-            add_found_sound(session, &self.description, length, start)
+            let start = start_still_in_video(&landing.project, session.project(), landing.start);
+            add_found_sound(session, &self.description, self.length, start)
         })?;
         if let Some(file) = self.file_to_remove {
             file.keep();
@@ -453,7 +539,7 @@ impl FetchedSound {
 }
 
 /// A file made for a sound, removed with its credit unless it is kept.
-struct MadeFile(PathBuf);
+pub(crate) struct MadeFile(PathBuf);
 
 impl MadeFile {
     fn keep(mut self) {
@@ -549,11 +635,12 @@ fn played_sounds(project: &Project) -> Vec<PlayedSound> {
 }
 
 /// What the project keeps of the sound file at `path`, once checked: a sound,
-/// not too long, named after its title and author.
-fn describe(
+/// lasting at most `longest`, shown as `display_name`.
+pub(crate) fn describe(
     backend: &dyn MediaBackend,
     path: &Path,
-    sound: &FoundSound,
+    display_name: &str,
+    longest: TimeSpan,
 ) -> CommandResult<MediaAssetDescription> {
     let refused = |details: String| CommandError::new(ErrorCode::SoundRefused, details);
     let mut description = backend
@@ -563,14 +650,21 @@ fn describe(
     if description.kind != MediaKind::Audio || duration.is_zero() {
         return Err(refused("the file received holds no sound".to_string()));
     }
-    if duration > LONGEST_SOUND {
-        return Err(refused("the sound lasts more than 20 minutes".to_string()));
+    if duration > longest {
+        return Err(refused(format!(
+            "the sound lasts more than {} minutes",
+            longest.as_seconds() / 60.0
+        )));
     }
-    description.display_name = format!("{} – {}", sound.title, sound.author);
+    description.display_name = display_name.to_string();
     Ok(description)
 }
 
-fn fetch_error(error: SoundFetchError) -> CommandError {
+fn display_name_of(sound: &FoundSound) -> String {
+    format!("{} – {}", sound.title, sound.author)
+}
+
+pub(crate) fn fetch_error(error: SoundFetchError) -> CommandError {
     let code = match &error {
         SoundFetchError::Offline(_) => ErrorCode::SoundSearchOffline,
         SoundFetchError::Busy(_) => ErrorCode::SoundSourceBusy,
@@ -582,7 +676,7 @@ fn fetch_error(error: SoundFetchError) -> CommandError {
     CommandError::new(code, error)
 }
 
-fn file_error(error: &std::io::Error) -> CommandError {
+pub(crate) fn file_error(error: &std::io::Error) -> CommandError {
     let code = match error.kind() {
         std::io::ErrorKind::StorageFull => ErrorCode::StorageFull,
         _ => ErrorCode::Internal,
@@ -624,7 +718,7 @@ impl LatestTicket {
 
 /// The sounds being added, by id, and whether each is still wanted.
 #[derive(Debug, Default)]
-struct RunningAdditions {
+pub(crate) struct RunningAdditions {
     by_sound: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
 }
 
@@ -673,7 +767,7 @@ impl Drop for AdditionTicket {
 
 #[cfg(test)]
 #[path = "../../kadr-sounds/tests/support/mod.rs"]
-mod local_server;
+pub(crate) mod local_server;
 
 #[cfg(test)]
 mod tests {
@@ -810,7 +904,7 @@ mod tests {
         fn add(&mut self, sound_id: &str, start_in_seconds: u64) -> CommandResult<EditResponse> {
             let addition = self.start(sound_id, start_in_seconds)?;
             let fetched = self.sounds.fetch_file(&addition, &A_SONG, |_| {})?;
-            fetched.add_to(&mut self.open_project, &addition)
+            fetched.add_to(&mut self.open_project, addition.landing())
         }
 
         /// The names of the files beside the project's.
@@ -866,7 +960,9 @@ mod tests {
             .sounds
             .fetch_file(&addition, &A_SONG, |step| progress.push(step))
             .unwrap();
-        let answer = fetched.add_to(&mut scene.open_project, &addition).unwrap();
+        let answer = fetched
+            .add_to(&mut scene.open_project, addition.landing())
+            .unwrap();
         assert_eq!(answer.outcome.created_clip_ids.len(), 1);
         assert_eq!(progress.last().unwrap().received_bytes, 300_000);
 
@@ -920,7 +1016,9 @@ mod tests {
                 Ok(EditOutcome::default())
             })
             .unwrap();
-        let answer = fetched.add_to(&mut scene.open_project, &addition).unwrap();
+        let answer = fetched
+            .add_to(&mut scene.open_project, addition.landing())
+            .unwrap();
         let project = scene.open_project.project();
         let (_, clip) = project
             .require_clip(answer.outcome.created_clip_ids[0])
@@ -937,7 +1035,7 @@ mod tests {
         assert_eq!(scene.sound_files().len(), 2);
         let mut other = project_with_pictures(&scene.folder.path().join("Other.kadr"));
         let before = other.revision();
-        let refused = fetched.add_to(&mut other, &addition);
+        let refused = fetched.add_to(&mut other, addition.landing());
         assert_eq!(code_of(refused), ErrorCode::ProjectChanged);
         assert_eq!(other.revision(), before);
         assert!(scene.sound_files().is_empty(), "nothing is left on disk");
@@ -947,7 +1045,7 @@ mod tests {
         let request = AddFoundSoundRequest {
             sound_id: EPIC_UNEASE_ID.to_string(),
             start_ticks: 0,
-            opening_identity: addition.opening_identity,
+            opening_identity: addition.landing.opening_identity,
         };
         drop(addition);
         let refused =
@@ -975,7 +1073,7 @@ mod tests {
         scene.sounds.stop(&SoundWork::Adding {
             sound_id: EPIC_UNEASE_ID.to_string(),
         });
-        let stopped = fetched.add_to(&mut scene.open_project, &addition);
+        let stopped = fetched.add_to(&mut scene.open_project, addition.landing());
         assert_eq!(code_of(stopped), ErrorCode::Superseded);
         assert!(scene.sound_files().is_empty());
     }

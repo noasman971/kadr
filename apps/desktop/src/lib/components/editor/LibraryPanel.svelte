@@ -5,10 +5,13 @@
   transitions, each in a component of its own.
 -->
 <script lang="ts">
+  import { onDestroy } from "svelte";
+
   import type { MediaView, ProjectView } from "../../api/types";
   import type { MessageKey } from "../../i18n/messages.en";
   import { t } from "../../i18n/i18n.svelte";
   import { editor } from "../../state/editor.svelte";
+  import { libraryTabs, type LibraryTab } from "../../state/libraryTab.svelte";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
   import type { IconName } from "../../ui/icons";
@@ -27,8 +30,6 @@
 
   let { view, onImport, onMediaPointerDown }: Props = $props();
 
-  type LibraryTab = "media" | "sounds" | "text" | "transitions";
-
   const TABS: Array<{ tab: LibraryTab; label: MessageKey; icon: IconName }> = [
     { tab: "media", label: "library.media", icon: "film" },
     { tab: "sounds", label: "sounds.tab", icon: "music" },
@@ -36,7 +37,9 @@
     { tab: "transitions", label: "transitions.title", icon: "arrowLeftRight" },
   ];
 
-  let activeTab = $state<LibraryTab>("media");
+  // A project opens on its media, whatever the one before showed.
+  onDestroy(() => (libraryTabs.shown = "media"));
+  const activeTab = $derived(libraryTabs.shown);
   let searchQuery = $state("");
 
   const visibleMedia = $derived(
@@ -58,7 +61,7 @@
   <div class="header">
     <div class="tabs" role="tablist">
       {#each TABS as { tab, label, icon } (tab)}
-        <button type="button" role="tab" aria-selected={activeTab === tab} onclick={() => (activeTab = tab)}>
+        <button type="button" role="tab" aria-selected={activeTab === tab} onclick={() => (libraryTabs.shown = tab)}>
           <Icon name={icon} size={14} />{t(label)}
         </button>
       {/each}

@@ -14,7 +14,7 @@ app.
 | `kadr-render` | Compositing the image of the timeline at a given time, on the GPU (`wgpu`) | 2 (CPU), 3 (GPU) |
 | `kadr-vision` | Classic computer vision, no AI: region tracking for face blur, optical flow, the camera's motion and its smoothing for stabilisation, silence and beat detection | 4, 8 |
 | `kadr-speech` | Speech recognition on the computer with whisper.cpp, for automatic subtitles; downloads and checks its model files ([decision 0057](decisions/0057-automatic-subtitles-with-local-whisper.md)) | 8 |
-| `kadr-sounds` | Music and sound effects looked for on public sites that need no account: the search, the licences, the credits, the download ([decision 0156](decisions/0156-music-and-sound-search.md)). Knows nothing of projects | 8 |
+| `kadr-sounds` | Music and sound effects looked for on public sites that need no account: the search, the licences, the credits, the download ([decision 0156](decisions/0156-music-and-sound-search.md)). On a computer, also the sound of a YouTube video from its link, with yt-dlp ([decision 0161](decisions/0161-the-sound-of-a-youtube-link.md)). Knows nothing of projects | 8 |
 | `kadr-engine` | The single API for interfaces: projects, commands, preview, background tasks with progress and cancellation | 2 → |
 | `kadr-tools` | Editing tools Claude can call: name, description, JSON schema, execution | 5 |
 | `kadr-mcp` | Local MCP server (stdio) exposing `kadr-tools` to Claude Desktop / Claude Code | 5, 7 |

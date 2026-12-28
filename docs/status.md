@@ -1,7 +1,8 @@
 # Status, and how to resume
 
-Last updated: **2026-12-25**, on the desktop PC: the speed work and the features of the
-night, below. Before that: 2026-12-24, on the laptop: the owner accepted the redesigned
+Last updated: **2026-12-28**, on the laptop: the sound of a YouTube video from its link,
+just below. Before that: 2026-12-25, on the desktop PC: the speed work and the features of
+the night. Before that: 2026-12-24, on the laptop: the owner accepted the redesigned
 editor on their phone ("the APK works very well"), once decisions 0073 and 0074 had ended the
 decoder error, the wait and the grain they saw with 22 videos in 4K HDR. What they still
 missed is phase 9u: clicks that are felt and edges that hold on the timeline (decision
@@ -14,7 +15,23 @@ This page says where every phase stands and how to pick the work up on another
 computer. Each open pull request starts with a **"Status for resuming"** section,
 which is more detailed and is the reference for its phase.
 
-## Resuming from 2026-12-25 (read this first)
+## The sound of a YouTube video from its link (asked for on 2026-12-28)
+
+The owner asked that a YouTube link given to Kadr become an MP3 file. They chose the
+computer first, then the phone, in two pull requests, and allowed Kadr to download yt-dlp
+and QuickJS-ng once, after asking its user ([decision
+0161](decisions/0161-the-sound-of-a-youtube-link.md)).
+
+- **On the computer:** the *Sounds* tab, or Ctrl+V anywhere in the editor
+  ([ux.md](ux.md#music-and-sounds-found-on-the-internet)).
+- **On the phone: to do**, in its *Music* sheet. yt-dlp does not run on Android as it is.
+  The library in view is [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)
+  (GPL-3.0, Java, 0.27.2), which the Android app would call from Kotlin: about 6 MB with
+  what it needs, from jitpack.io and Maven Central. Below Android 13 it also needs
+  Google's `desugar_jdk_libs_nio`. Ask the owner before fetching them. `kadr_engine::sound_conversion` already works with
+  Android's codecs, and `SoundLanding` (`sound_search.rs`) takes the file from there.
+
+## Resuming from 2026-12-25
 
 The owner asked on 2026-12-24 for Kadr to be made as fast as possible, then, on the night
 of 2026-12-25, for improvements chosen and coded without asking them. **A feature the

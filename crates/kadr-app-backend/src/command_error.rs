@@ -128,6 +128,25 @@ pub enum ErrorCode {
     /// A sound found cannot be used: its file is gone, is not a sound Kadr
     /// reads, or is too large or too long.
     SoundRefused,
+    /// A link is not a YouTube video's.
+    VideoLinkRefused,
+    /// The programs that read a video's link are not there, and the user was not
+    /// asked yet.
+    VideoToolMissing,
+    /// The programs that read a video's link could not be put in place or
+    /// started: not the ones announced, blocked, or none for this computer.
+    VideoToolRefused,
+    /// A video could not be read, and yt-dlp was downloaded a while ago: its
+    /// latest version may read it.
+    VideoToolOutdated,
+    /// A video could not be read, even with yt-dlp's latest version.
+    VideoNotRead,
+    /// A video is private, deleted, or limited to some ages or countries.
+    VideoUnavailable,
+    /// A video is a live, or has not started.
+    VideoIsLive,
+    /// A video lasts more than two hours.
+    VideoTooLong,
     /// A folder chosen for Claude is not a folder.
     ClaudeFolderUnusable,
     /// The folders allowed to Claude could not be saved.

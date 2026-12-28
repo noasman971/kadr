@@ -129,7 +129,7 @@ pub fn land_sound(
     addition: &SoundAddition,
 ) -> CommandResult<EditResponse> {
     state.editor.with_open_project(|open_project| {
-        let response = fetched.add_to(open_project, addition)?;
+        let response = fetched.add_to(open_project, addition.landing())?;
         state
             .engine
             .show_project(Some(open_project.snapshot()), false);

@@ -1,6 +1,7 @@
 <!--
   The library's Sounds tab (docs/ux.md, "Music and sounds"; decision record 0156): type a
-  genre, a mood or a noise, listen, and add a sound at the playhead. Search and
+  genre, a mood or a noise, listen, and add a sound at the playhead; or paste the
+  link of a YouTube video to have its sound (decision record 0161). Search and
   downloads are the back end's; this is the list and its sentences.
 -->
 <script lang="ts">
@@ -15,11 +16,14 @@
   import { preferences } from "../../state/preferences.svelte";
   import { soundCredits } from "../../state/soundCredits.svelte";
   import { soundSearch } from "../../state/soundSearch.svelte";
+  import { videoSounds } from "../../state/videoSounds.svelte";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
   import CopyCreditsButton from "./CopyCreditsButton.svelte";
   import SoundRow from "./SoundRow.svelte";
   import SoundsBeingAdded from "./SoundsBeingAdded.svelte";
+  import VideoSoundCard from "./VideoSoundCard.svelte";
+  import VideoSoundRow from "./VideoSoundRow.svelte";
 
   interface Props {
     /** Opens the file chooser: a sound of one's own. */
@@ -33,6 +37,7 @@
     { kind: "effects", label: "sounds.effects" },
   ];
 
+  let tab: HTMLDivElement | undefined = $state();
   let list: HTMLDivElement | undefined = $state();
   /** The row Tab reaches: the last one that had the focus. */
   let focusedSoundId = $state<string | null>(null);
@@ -48,6 +53,12 @@
   const additionsWithoutRow = $derived.by(() => {
     const shown = new Set(results.sounds.map((sound) => sound.id));
     return Object.values(soundSearch.additions).filter((addition) => !shown.has(addition.sound.id));
+  });
+
+  /** The videos whose card another link, or a search, has taken the place of. */
+  const videosWithoutCard = $derived.by(() => {
+    const shownId = videoSounds.typed?.video?.soundId;
+    return Object.values(videoSounds.additions).filter((addition) => addition.soundId !== shownId);
   });
 
   $effect(() => soundSearch.followPreviewVolume());
@@ -75,7 +86,11 @@
   }
 
   function handleFieldKeydown(event: KeyboardEvent): void {
-    if (event.key === "Enter") {
+    if (event.key === "Enter" && videoSounds.typed) {
+      // One Enter to reach the button, which may ask for a download, and one to press it.
+      event.preventDefault();
+      tab?.querySelector<HTMLElement>("[data-add-video]")?.focus();
+    } else if (event.key === "Enter") {
       soundSearch.search();
     } else if (event.key === "ArrowDown" && results.sounds.length > 0) {
       event.preventDefault();
@@ -92,100 +107,117 @@
   }
 </script>
 
-<div class="tab" role="tabpanel" aria-label={t("sounds.tab")} data-sounds-tab>
+<div bind:this={tab} class="tab" role="tabpanel" aria-label={t("sounds.tab")} data-sounds-tab>
   <div class="layout">
     <div class="asking">
       <label class="search">
         <Icon name="search" size={14} />
         <input
           type="search"
-          placeholder={t("sounds.search")}
-          aria-label={t("sounds.search")}
+          placeholder={t("sounds.searchOrLink")}
+          aria-label={t("sounds.searchOrLink")}
           value={soundSearch.query}
           oninput={(event) => soundSearch.type(event.currentTarget.value)}
           onkeydown={handleFieldKeydown}
         />
       </label>
-      <div class="kinds" role="group" aria-label={t("sounds.kinds")}>
-        {#each KINDS as choice (choice.kind)}
-          <button
-            type="button"
-            aria-pressed={soundSearch.kind === choice.kind}
-            onclick={() => soundSearch.chooseKind(choice.kind)}>{t(choice.label)}</button
-          >
-        {/each}
-      </div>
+      {#if !videoSounds.typed}
+        <div class="kinds" role="group" aria-label={t("sounds.kinds")}>
+          {#each KINDS as choice (choice.kind)}
+            <button
+              type="button"
+              aria-pressed={soundSearch.kind === choice.kind}
+              onclick={() => soundSearch.chooseKind(choice.kind)}>{t(choice.label)}</button
+            >
+          {/each}
+        </div>
+      {/if}
     </div>
 
     <!-- The suggestions scroll away with the list: a low panel keeps room for it. -->
     <div class="found">
-      <div class="chips" role="group" aria-label={t("sounds.suggestions")}>
-        {#each SOUND_SUGGESTIONS[soundSearch.kind] as suggestion (suggestion)}
-          <button
-            type="button"
-            aria-pressed={results.query.toLowerCase() === t(suggestion).toLowerCase()}
-            onclick={() => soundSearch.search(t(suggestion))}>{t(suggestion)}</button
-          >
-        {/each}
-      </div>
-      {#if notices.showsPrivacy}
-        <p class="notice">{t("sounds.privacy")}</p>
-      {/if}
-      {#if notices.showsNothingFound}
-        <p class="notice">{t(NOTHING_FOUND_MESSAGES[results.kind], { query: results.query })}</p>
-      {/if}
-      {#if notices.knownSongs === "top"}
-        <p class="notice">{t("sounds.knownSongs")}</p>
-      {/if}
-
-      {#if results.sounds.length > 0}
-        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-        <div bind:this={list} class="rows" role="list" aria-label={t("sounds.results")} onkeydown={handleListKeydown}>
-          {#each results.sounds as sound (sound.id)}
-            <SoundRow
-              {sound}
-              listening={soundSearch.listening?.soundId === sound.id ? soundSearch.listening : null}
-              addition={soundSearch.additions[sound.id] ?? null}
-              {isPreviewMuted}
-              isTabStop={sound.id === tabStopId}
-              onListen={() => soundSearch.toggleListening(sound)}
-              onAdd={() => soundSearch.toggleAdding(sound)}
-              onFocus={() => (focusedSoundId = sound.id)}
-            />
+      {#if videoSounds.typed}
+        <VideoSoundCard typed={videoSounds.typed} />
+      {:else}
+        <div class="chips" role="group" aria-label={t("sounds.suggestions")}>
+          {#each SOUND_SUGGESTIONS[soundSearch.kind] as suggestion (suggestion)}
+            <button
+              type="button"
+              aria-pressed={results.query.toLowerCase() === t(suggestion).toLowerCase()}
+              onclick={() => soundSearch.search(t(suggestion))}>{t(suggestion)}</button
+            >
           {/each}
         </div>
-      {/if}
+        {#if notices.showsPrivacy}
+          <p class="notice">{t("sounds.privacy")}</p>
+        {/if}
+        {#if notices.showsNothingFound}
+          <p class="notice">{t(NOTHING_FOUND_MESSAGES[results.kind], { query: results.query })}</p>
+        {/if}
+        {#if notices.knownSongs === "top"}
+          <p class="notice">{t("sounds.knownSongs")}</p>
+        {/if}
 
-      <!-- Under the rows: said late, it must not push them under the pointer. -->
-      {#if results.trouble}
-        <p class="notice">
-          {t(results.trouble === "offline" ? "sounds.offline" : "sounds.sourceSilent")}
-        </p>
-      {/if}
-      {#if results.isSearching}
-        <p class="searching" role="status"><span class="spinner" aria-hidden="true"></span>{t("sounds.searching")}</p>
-      {:else if results.hasMore}
-        <Button onclick={() => soundSearch.showMore()}>{t("sounds.more")}</Button>
-      {/if}
-      {#if notices.knownSongs === "bottom"}
-        <p class="notice">{t("sounds.knownSongs")}</p>
-      {/if}
-      {#if results.query !== "" && !results.isSearching}
-        <label class="limited">
-          <input
-            type="checkbox"
-            checked={soundSearch.showsRestricted}
-            onchange={(event) => soundSearch.showRestricted(event.currentTarget.checked)}
-          />
-          {t("sounds.showRestricted")}
-        </label>
-        {#if soundSearch.showsRestricted}
-          <p class="notice">{t("sounds.restrictedHint")}</p>
+        {#if results.sounds.length > 0}
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+          <div bind:this={list} class="rows" role="list" aria-label={t("sounds.results")} onkeydown={handleListKeydown}>
+            {#each results.sounds as sound (sound.id)}
+              <SoundRow
+                {sound}
+                listening={soundSearch.listening?.soundId === sound.id ? soundSearch.listening : null}
+                addition={soundSearch.additions[sound.id] ?? null}
+                {isPreviewMuted}
+                isTabStop={sound.id === tabStopId}
+                onListen={() => soundSearch.toggleListening(sound)}
+                onAdd={() => soundSearch.toggleAdding(sound)}
+                onFocus={() => (focusedSoundId = sound.id)}
+              />
+            {/each}
+          </div>
+        {/if}
+
+        <!-- Under the rows: said late, it must not push them under the pointer. -->
+        {#if results.trouble}
+          <p class="notice">
+            {t(results.trouble === "offline" ? "sounds.offline" : "sounds.sourceSilent")}
+          </p>
+        {/if}
+        {#if results.isSearching}
+          <p class="searching" role="status"><span class="spinner" aria-hidden="true"></span>{t("sounds.searching")}</p>
+        {:else if results.hasMore}
+          <Button onclick={() => soundSearch.showMore()}>{t("sounds.more")}</Button>
+        {/if}
+        {#if notices.knownSongs === "bottom"}
+          <p class="notice">{t("sounds.knownSongs")}</p>
+        {/if}
+        {#if results.query !== "" && !results.isSearching}
+          <label class="limited">
+            <input
+              type="checkbox"
+              checked={soundSearch.showsRestricted}
+              onchange={(event) => soundSearch.showRestricted(event.currentTarget.checked)}
+            />
+            {t("sounds.showRestricted")}
+          </label>
+          {#if soundSearch.showsRestricted}
+            <p class="notice">{t("sounds.restrictedHint")}</p>
+          {/if}
         {/if}
       {/if}
     </div>
 
     {#if additionsWithoutRow.length > 0}<SoundsBeingAdded additions={additionsWithoutRow} />{/if}
+    {#if videosWithoutCard.length > 0}
+      <div class="videos">
+        {#each videosWithoutCard as addition (addition.soundId)}
+          <VideoSoundRow
+            {addition}
+            onRetry={() => soundSearch.retryVideo(addition)}
+            onGiveUp={() => videoSounds.giveUp(addition.soundId)}
+          />
+        {/each}
+      </div>
+    {/if}
     <div class="actions">
       <Button onclick={onImport}><Icon name="filePlus" size={14} />{t("sounds.importFile")}</Button>
       {#if soundCredits.text !== null}<CopyCreditsButton text={soundCredits.text} />{/if}
@@ -325,6 +357,16 @@
   .limited input {
     margin: 0;
     accent-color: var(--color-accent);
+  }
+  .videos {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    max-height: 132px;
+    padding: var(--space-2) var(--space-3);
+    border-top: 1px solid var(--color-border);
+    overflow: auto;
   }
   .actions {
     flex: none;

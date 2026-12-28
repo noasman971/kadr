@@ -14,15 +14,18 @@
   import { exportJob } from "../../state/exportJob.svelte";
   import { fullScreenPreview } from "../../state/fullScreenPreview.svelte";
   import { inspectorTab } from "../../state/inspectorTab.svelte";
+  import { libraryTabs } from "../../state/libraryTab.svelte";
   import { leaving } from "../../state/leaving.svelte";
   import ExportDialog from "../export/ExportDialog.svelte";
   import { mediaDrag } from "../../state/mediaDrag.svelte";
   import { playback } from "../../state/playback.svelte";
   import { preferences } from "../../state/preferences.svelte";
+  import { soundSearch } from "../../state/soundSearch.svelte";
   import { toasts } from "../../state/toasts.svelte";
   import { backend } from "../../api/backend";
   import { lookAtFilesAgain } from "../../media/mediaCaches.svelte";
   import { nextUnsureMoment } from "../../blur/unsureMoments";
+  import { holdsYouTubeAddress } from "../../sounds/videoLink";
   import { isSubtitleFilePath } from "../../subtitles/subtitleSettings";
   import { cutTimes } from "../../timeline/placement";
   import { snapToFrame, ticksPerFrame } from "../../time/ticks";
@@ -141,8 +144,8 @@
     await leaving.goHome();
   }
 
-  /** Whether a key press belongs to a text field or an open dialog rather than to the editor. */
-  function isTypingOrInDialog(event: KeyboardEvent): boolean {
+  /** Whether a key press or a paste belongs to a text field or an open dialog rather than to the editor. */
+  function isTypingOrInDialog(event: Event): boolean {
     const target = event.target as HTMLElement | null;
     const isField =
       target instanceof HTMLInputElement ||
@@ -154,6 +157,18 @@
 
   // Leaving the editor (back to the projects) leaves the full-screen preview.
   onDestroy(() => fullScreenPreview.leave());
+
+  /** Ctrl+V of a YouTube link anywhere: the *Sounds* tab opens on it (decision record 0161). */
+  function handlePaste(event: ClipboardEvent): void {
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    if (isTypingOrInDialog(event) || !holdsYouTubeAddress(text)) {
+      return;
+    }
+    event.preventDefault();
+    fullScreenPreview.leave();
+    libraryTabs.shown = "sounds";
+    soundSearch.type(text.trim());
+  }
 
   function handleKeydown(event: KeyboardEvent): void {
     if (isTypingOrInDialog(event)) {
@@ -267,7 +282,7 @@
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} onfocus={lookAtFilesAgain} />
+<svelte:window onkeydown={handleKeydown} onpaste={handlePaste} onfocus={lookAtFilesAgain} />
 
 <div class="editor">
   <TopBar {view} onGoHome={goHome} {onOpenSettings} {onShowShortcuts} onExport={openExport} />
