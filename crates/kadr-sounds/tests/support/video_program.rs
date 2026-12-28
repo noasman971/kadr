@@ -118,7 +118,13 @@ impl VideoProgram {
 }
 
 impl VideoProgram {
-    /// Waits, a few seconds at most, until the program that it started to wait
+    /// Whether it waited to the end instead of being stopped. (A computer may
+    /// be too busy for a test to judge by the time it took.)
+    pub fn waited_to_the_end(&self) -> bool {
+        self.folder.join("over.txt").exists()
+    }
+
+    /// Waits, half a minute at most, until the program that it started to wait
     /// ended; `work_folder` is where it stood.
     pub fn wait_for_the_end_of_what_it_started(&self, work_folder: &Path) {
         let is_over = || {
@@ -131,7 +137,7 @@ impl VideoProgram {
                 !asked.unwrap().status.success()
             }
         };
-        for _ in 0..100 {
+        for _ in 0..600 {
             if is_over() {
                 return;
             }
@@ -160,7 +166,7 @@ fn part_of_script(name: &str, turn: &Turn) -> String {
     let (starts, waits) = if turn.waits {
         (
             "start \"\" /b ping -n 60 127.0.0.1 >nul\r\n",
-            "for /l %%i in (1,1,20000000) do rem\r\n",
+            "for /l %%i in (1,1,100000000) do rem\r\necho over>\"%~dp0over.txt\"\r\n",
         )
     } else {
         ("", "")
@@ -184,7 +190,10 @@ fn part_of_script(name: &str, turn: &Turn) -> String {
         None => String::new(),
     };
     let (starts, waits) = if turn.waits {
-        ("sleep 60 &\necho $! > \"$here/started.txt\"\n", "wait\n")
+        (
+            "sleep 60 &\necho $! > \"$here/started.txt\"\n",
+            "wait\necho over > \"$here/over.txt\"\n",
+        )
     } else {
         ("", "")
     };

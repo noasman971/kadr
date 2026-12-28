@@ -13,7 +13,7 @@ mod video_program;
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kadr_sounds::{
     SoundFetchError, SoundProgress, VideoLink, VideoSoundError, VideoSoundStep, VideoTool,
@@ -125,13 +125,13 @@ fn a_video_nobody_may_see_is_not_tried_twice() {
 fn lives_and_very_long_videos_are_refused_before_they_are_received() {
     let live = Turn::says(r#"KADR-VIDEO {"title": "Live", "live_status": "is_live"}"#).then_waits();
     let scene = Scene::new(&live, &live);
-    let start = Instant::now();
     assert!(matches!(scene.fetch().0, Err(VideoSoundError::Live)));
+    assert!(!scene.program.waited_to_the_end());
 
     let long = Turn::says(r#"KADR-VIDEO {"title": "Ten hours", "duration": 36000}"#).then_waits();
     let scene = Scene::new(&long, &long);
     assert!(matches!(scene.fetch().0, Err(VideoSoundError::TooLong)));
-    assert!(start.elapsed() < Duration::from_secs(30));
+    assert!(!scene.program.waited_to_the_end());
 }
 
 #[test]
@@ -139,7 +139,6 @@ fn stopping_ends_the_program_and_what_it_started() {
     let turn = Turn::gives("the sound").then_waits();
     let scene = Scene::new(&turn, &turn);
     let is_found = Cell::new(false);
-    let start = Instant::now();
     let result = scene.tool.fetch_sound(
         &link(),
         &scene.work_folder(),
@@ -147,7 +146,7 @@ fn stopping_ends_the_program_and_what_it_started() {
         &mut |step| is_found.set(matches!(step, VideoSoundStep::Found(_)) || is_found.get()),
     );
     assert!(matches!(result, Err(VideoSoundError::Stopped)));
-    assert!(start.elapsed() < Duration::from_secs(30));
+    assert!(!scene.program.waited_to_the_end());
     scene
         .program
         .wait_for_the_end_of_what_it_started(&scene.work_folder());
