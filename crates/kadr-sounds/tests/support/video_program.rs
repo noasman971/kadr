@@ -1,6 +1,6 @@
-//! A program that stands in for yt-dlp, so that no test asks YouTube: a script
-//! that says what it is told to, gives a file, fails or waits. Also used by the
-//! tests of `kadr-app-backend`.
+//! A program that stands in for yt-dlp, so that no test asks YouTube: it says
+//! what it is told to, gives a file, fails or waits. A script, except on Windows
+//! (`stand_in.rs`). Also used by the tests of `kadr-app-backend`.
 
 // Each test program uses a part of it.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
@@ -8,6 +8,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(windows)]
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
@@ -74,7 +76,6 @@ impl VideoProgram {
     /// `with_engine` when it is told where QuickJS-ng is.
     pub fn write(folder: &Path, without_engine: &Turn, with_engine: &Turn) -> Self {
         fs::create_dir_all(folder).unwrap();
-        let mut script = START_OF_SCRIPT.to_string();
         for (name, turn) in [("with", with_engine), ("without", without_engine)] {
             fs::write(folder.join(format!("{name}.out")), &turn.says).unwrap();
             let error = turn.fails_with.clone().unwrap_or_default();
@@ -82,22 +83,13 @@ impl VideoProgram {
             if let Some(sound) = &turn.gives {
                 fs::write(folder.join(format!("{name}.sound")), sound).unwrap();
             }
-            script.push_str(&part_of_script(name, turn));
-        }
-        let path = folder.join(if cfg!(windows) {
-            "stand-in.cmd"
-        } else {
-            "stand-in.sh"
-        });
-        fs::write(&path, script).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            if turn.waits {
+                fs::write(folder.join(format!("{name}.waits")), "").unwrap();
+            }
         }
         Self {
             folder: folder.to_path_buf(),
-            path,
+            path: write_stand_in(folder, without_engine, with_engine),
         }
     }
 
@@ -108,9 +100,8 @@ impl VideoProgram {
 
     /// What it was run with, one line each time.
     pub fn runs(&self) -> Vec<String> {
-        // Windows' scripts write in the system's old alphabet.
-        let runs = fs::read(self.folder.join("runs.txt")).unwrap_or_default();
-        String::from_utf8_lossy(&runs)
+        fs::read_to_string(self.folder.join("runs.txt"))
+            .unwrap_or_default()
             .lines()
             .map(str::to_string)
             .collect()
@@ -147,35 +138,52 @@ impl VideoProgram {
     }
 }
 
-/// The script finds its files beside itself: its folder's name may hold signs
-/// that a script would misread.
+/// Puts the program in `folder`, where it finds what to do in the files beside it.
 #[cfg(windows)]
-const START_OF_SCRIPT: &str = "@echo off\r\n\
-    echo %*>>\"%~dp0runs.txt\"\r\n\
-    echo %*| findstr /c:\"quickjs:\" >nul\r\n\
-    if errorlevel 1 goto without\r\n";
+fn write_stand_in(folder: &Path, _: &Turn, _: &Turn) -> PathBuf {
+    let path = folder.join("stand-in.exe");
+    fs::write(&path, compiled_stand_in()).unwrap();
+    path
+}
 
+/// The bytes of `stand_in.rs` once compiled, which each test program does once.
 #[cfg(windows)]
-fn part_of_script(name: &str, turn: &Turn) -> String {
-    let gives = match turn.gives {
-        Some(_) => format!("copy /y \"%~dp0{name}.sound\" sound.m4a >nul\r\n"),
-        None => String::new(),
-    };
-    // The wait itself is the script's own: a program started while it is being
-    // stopped could outlive it.
-    let (starts, waits) = if turn.waits {
-        (
-            "start \"\" /b ping -n 60 127.0.0.1 >nul\r\n",
-            "for /l %%i in (1,1,100000000) do rem\r\necho over>\"%~dp0over.txt\"\r\n",
-        )
-    } else {
-        ("", "")
-    };
-    let code = i32::from(turn.fails_with.is_some());
-    format!(
-        ":{name}\r\n{starts}type \"%~dp0{name}.out\"\r\ntype \"%~dp0{name}.err\" 1>&2\r\n\
-         {gives}{waits}exit /b {code}\r\n"
-    )
+fn compiled_stand_in() -> &'static [u8] {
+    static PROGRAM: OnceLock<Vec<u8>> = OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("stand_in.rs");
+        let program = folder.path().join("stand-in.exe");
+        fs::write(&source, include_str!("stand_in.rs")).unwrap();
+        let compiler = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let compiled = Command::new(compiler)
+            .args(["--edition", "2024", "-C", "debuginfo=0", "-o"])
+            .args([&program, &source])
+            .output()
+            .expect("rustc, which built this test, must be there");
+        assert!(
+            compiled.status.success(),
+            "the stand-in cannot be compiled: {}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        fs::read(&program).unwrap()
+    })
+}
+
+/// Puts the script in `folder`, where it finds its files beside itself: the
+/// folder's name may hold signs that a script would misread.
+#[cfg(not(windows))]
+fn write_stand_in(folder: &Path, without_engine: &Turn, with_engine: &Turn) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = folder.join("stand-in.sh");
+    let script = [
+        START_OF_SCRIPT.to_string(),
+        part_of_script("with", with_engine),
+        part_of_script("without", without_engine),
+    ];
+    fs::write(&path, script.concat()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
 }
 
 #[cfg(not(windows))]
