@@ -35,6 +35,7 @@
 //!   one undoable change;
 //! - [`loudness`]: how loud a clip sounds (EBU R128, in LUFS), and the volume
 //!   that brings it to a target;
+//! - [`sound_conversion`]: a sound file turned into MP3;
 //! - [`subtitle_files`]: `.srt` files read into a subtitle track, and subtitle
 //!   tracks written back;
 //! - [`text_templates`]: ready-made titles that already move, and
@@ -85,6 +86,7 @@ mod reversed_frames;
 pub mod side_by_side;
 pub mod silence_analysis;
 pub mod silence_removal;
+pub mod sound_conversion;
 mod sound_parts;
 pub mod stabilization;
 pub mod still_frames;
