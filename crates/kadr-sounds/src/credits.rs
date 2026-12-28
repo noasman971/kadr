@@ -70,10 +70,13 @@ impl SoundCredit {
     }
 
     /// Whether the licence asks for the author to be credited. A licence that
-    /// cannot be read counts as one that does.
+    /// cannot be read counts as one that does, except YouTube's own: it gives no
+    /// right to use the video, and a credit would look like one.
     pub fn is_required(&self) -> bool {
-        SoundLicence::from_address(&self.licence_url)
-            .is_none_or(|licence| licence.allowed_use.needs_credit())
+        match SoundLicence::from_address(&self.licence_url) {
+            Some(licence) => licence.allowed_use.needs_credit(),
+            None => self.source != SoundSite::YouTube,
+        }
     }
 
     /// The lines to paste, in English whatever the interface's language, as the
@@ -88,9 +91,10 @@ impl SoundCredit {
                 self.title, self.author, self.licence_url
             );
         }
-        let what = match self.kind {
-            SoundKind::Music => "Music",
-            SoundKind::Effects => "Sound",
+        let what = match (self.kind, self.source) {
+            // A video may hold anything: a voice, a street, a song.
+            (_, SoundSite::YouTube) | (SoundKind::Effects, _) => "Sound",
+            (SoundKind::Music, _) => "Music",
         };
         format!(
             "{what}: \"{}\" by {}{shortened}\nLicensed under {}: {}\n{}",
@@ -161,6 +165,27 @@ mod tests {
                 .text(false)
                 .starts_with("Sound: \"Night Shift\" by Moonwalk\n")
         );
+    }
+
+    #[test]
+    fn a_video_is_credited_only_under_creative_commons() {
+        let video = SoundCredit {
+            source: SoundSite::YouTube,
+            page_url: "https://www.youtube.com/watch?v=aqz-KE-bpKQ".to_string(),
+            ..credit()
+        };
+        assert!(video.is_required());
+        assert_eq!(
+            video.text(false),
+            "Sound: \"Night Shift\" by Moonwalk\n\
+             Licensed under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/\n\
+             https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+        );
+        let protected = SoundCredit {
+            licence_url: "https://www.youtube.com/t/terms".to_string(),
+            ..video
+        };
+        assert!(!protected.is_required());
     }
 
     #[test]

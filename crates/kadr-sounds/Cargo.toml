@@ -16,6 +16,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
 
+# Checks the program that reads a video's link, which no phone downloads.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+sha2.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

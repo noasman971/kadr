@@ -1,6 +1,8 @@
 //! The only file of this crate that opens a connection.
 //!
 //! Kadr asks the sites of [`AllowedHosts`] and nobody else, always in `https`.
+//! (The program that reads a video's link is not Kadr's, and asks YouTube
+//! itself: see `video_reading.rs`.)
 //! It follows redirections itself, four at most, each checked against the same
 //! list: a site that sends the request elsewhere is refused. A request says
 //! which program asks and nothing about the user or their project, and sends
@@ -69,6 +71,9 @@ pub(crate) enum WebError {
 pub(crate) enum AllowedHosts {
     /// The sound sites, in `https`.
     SoundSites,
+    /// GitHub, in `https`, for the programs that read a video's link.
+    #[cfg(not(target_os = "android"))]
+    VideoToolSites,
     /// A server of this computer, for tests: `http://127.0.0.1:<port>` alone.
     ThisComputer {
         /// The server's port.
@@ -92,6 +97,10 @@ impl AllowedHosts {
             Self::SoundSites => {
                 scheme == "https" && matches!(port, None | Some(443)) && is_sound_host(&host)
             }
+            #[cfg(not(target_os = "android"))]
+            Self::VideoToolSites => {
+                scheme == "https" && matches!(port, None | Some(443)) && is_video_tool_host(&host)
+            }
             Self::ThisComputer { port: allowed } => {
                 scheme == "http" && host == "127.0.0.1" && port == Some(allowed)
             }
@@ -103,6 +112,8 @@ impl AllowedHosts {
     fn site_at(self, address: &Uri) -> String {
         let name = match self {
             Self::SoundSites => address.host(),
+            #[cfg(not(target_os = "android"))]
+            Self::VideoToolSites => address.host(),
             Self::ThisComputer { .. } => address.path().split('/').nth(1),
         };
         name.unwrap_or_default().to_ascii_lowercase()
@@ -116,6 +127,15 @@ fn is_sound_host(host: &str) -> bool {
         host,
         "incompetech.com" | "commons.wikimedia.org" | "upload.wikimedia.org" | "archive.org"
     ) || host.ends_with(".archive.org")
+}
+
+/// GitHub, and where it keeps the files of a release.
+#[cfg(not(target_os = "android"))]
+fn is_video_tool_host(host: &str) -> bool {
+    matches!(
+        host,
+        "github.com" | "release-assets.githubusercontent.com" | "objects.githubusercontent.com"
+    )
 }
 
 /// How long each step of a request may take.
@@ -357,7 +377,7 @@ impl Request {
         for _ in 0..=LONGEST_REDIRECTION {
             if !self.hosts.allow(&address) {
                 return Err(WebError::Refused(format!(
-                    "{} is not one of the sound sites",
+                    "{} is not one of the sites Kadr asks",
                     address.host().unwrap_or("this address")
                 )));
             }
