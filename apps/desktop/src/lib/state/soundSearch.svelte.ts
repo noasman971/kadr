@@ -22,18 +22,14 @@ import {
 import { t } from "../i18n/i18n.svelte";
 import { SoundListener, type Listening } from "../sounds/soundListener";
 import { needsCredit, noSoundResults, SoundSearcher, type SoundResults } from "../sounds/soundSearch";
-import { blurTool } from "./blurTool.svelte";
 import { editor } from "./editor.svelte";
 import { isSupersededError } from "./errors";
-import { keyColorPicker } from "./keyColorPicker.svelte";
 import { playback, previewGainOf } from "./playback.svelte";
 import { preferences } from "./preferences.svelte";
+import { isStillFollowed, SOUNDS_TOAST_GROUP } from "./soundLanding";
 import { toasts } from "./toasts.svelte";
+import { videoSounds, type VideoSoundAddition } from "./videoSounds.svelte";
 
-/** Notices about sounds replace each other. */
-const SOUNDS_TOAST_GROUP = "sounds";
-/** The attribute of the *Sounds* tab: what has the focus in it follows the sound asked for. */
-const SOUNDS_TAB_SELECTOR = "[data-sounds-tab]";
 /** A second click this soon is the end of a double click, not a wish to stop. */
 const DOUBLE_CLICK_IN_MILLISECONDS = 500;
 
@@ -92,10 +88,17 @@ class SoundSearch {
     });
   }
 
-  /** The field changed: searches a moment after the last letter. */
+  /**
+   * The field changed: searches a moment after the last letter. A link is no
+   * search, and is sent to nobody: `videoSounds` says what it leads to.
+   */
   type(query: string): void {
     this.query = query;
     this.listener.stop();
+    if (videoSounds.read(query)) {
+      this.searcher.clear(this.kind);
+      return;
+    }
     this.searcher.searchSoon(query, this.kind, this.showsRestricted);
   }
 
@@ -103,6 +106,9 @@ class SoundSearch {
   search(query: string = this.query): void {
     this.query = query;
     this.listener.stop();
+    if (videoSounds.read(query)) {
+      return;
+    }
     this.searcher.searchNow(query, this.kind, this.showsRestricted);
   }
 
@@ -116,6 +122,26 @@ class SoundSearch {
   showRestricted(isShown: boolean): void {
     this.showsRestricted = isShown;
     this.search();
+  }
+
+  /**
+   * Tries again a video under the list. When its programs are not there, its link
+   * comes back in the field: the card says what must be downloaded first.
+   */
+  async retryVideo(addition: VideoSoundAddition): Promise<void> {
+    if (await videoSounds.needsDownload(addition)) {
+      this.type(addition.link);
+    } else {
+      await videoSounds.retry(addition);
+    }
+  }
+
+  /** Adds the sound of the video whose link is in the field, then empties it. */
+  async addVideo(): Promise<void> {
+    const link = this.query;
+    if ((await videoSounds.addTyped()) && this.query === link) {
+      this.type("");
+    }
   }
 
   showMore(): void {
@@ -288,25 +314,6 @@ function stoppedNoticeOf(soundId: string): string {
 /** As loud as the preview: muted means that nothing is heard, whatever plays. */
 function listeningVolume(): number {
   return previewGainOf(preferences.previewVolume, preferences.isPreviewMuted);
-}
-
-/**
- * Whether the user did nothing but wait for the sound since `selectionBefore`:
- * selecting it would otherwise close the field being typed in, whose next
- * letters would become shortcuts, or the tool being used on another clip.
- */
-function isStillFollowed(selectionBefore: readonly number[]): boolean {
-  const focused = document.activeElement;
-  const hasFocusElsewhere =
-    focused !== null && focused !== document.body && focused.closest(SOUNDS_TAB_SELECTOR) === null;
-  const selection = editor.selectedClipIds;
-  return (
-    !hasFocusElsewhere &&
-    !blurTool.isActive &&
-    !keyColorPicker.isActive &&
-    selection.length === selectionBefore.length &&
-    selection.every((clipId, index) => clipId === selectionBefore[index])
-  );
 }
 
 function fractionOf(progress: SoundAdditionProgress): number | null {

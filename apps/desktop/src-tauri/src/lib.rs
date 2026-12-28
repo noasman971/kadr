@@ -47,7 +47,7 @@ pub use kadr_app_backend::{
     beat_jobs, binary_messages, blur_overlay, blur_results, command_error, editing, export_job,
     loudness_jobs, media_workers, open_project, playback_sound, project_view, silence_search,
     sound_files, sound_search, sound_view, stabilization_job, stabilization_results, text_library,
-    tracking_job, waveforms,
+    tracking_job, video_sounds, waveforms,
 };
 
 use tauri::{Emitter, Manager, RunEvent};
@@ -170,6 +170,8 @@ pub fn run() -> Result<(), tauri::Error> {
             sound_search_commands::add_found_sound,
             sound_search_commands::stop_sound_work,
             sound_search_commands::project_sound_credits,
+            sound_search_commands::read_video_link,
+            sound_search_commands::add_video_sound,
             speech_commands::list_speech_models,
             speech_commands::transcribe_speech,
             speech_commands::add_transcribed_subtitles,

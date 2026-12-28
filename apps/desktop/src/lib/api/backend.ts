@@ -17,6 +17,7 @@ import {
 import { LOOK_TILES, type ReadyLookId } from "../color/readyLooks";
 import type {
   AddFoundSoundRequest,
+  AddVideoSoundRequest,
   BlurShapeChoice,
   ClaudeSetupView,
   ClipOverlay,
@@ -59,6 +60,8 @@ import type {
   Transcript,
   TranscriptionProgress,
   TranscriptionSettings,
+  VideoLinkView,
+  VideoSoundProgress,
 } from "./types";
 
 export const backend = {
@@ -299,6 +302,20 @@ export const backend = {
     return invoke<EditResponse>("add_found_sound", { request, onProgress: channel });
   },
   stopSoundWork: (work: SoundWork) => invoke<void>("stop_sound_work", { work }),
+  /** What the link in `text` leads to; `null` when it is not a YouTube video's. Asks nothing on the internet. */
+  readVideoLink: (text: string) => invoke<VideoLinkView | null>("read_video_link", { text }),
+  /**
+   * Turns a YouTube video's sound into an MP3 file beside the project's, then puts
+   * it on the timeline (one undo step). `stopSoundWork` stops it, by its sound id.
+   */
+  addVideoSound(
+    request: AddVideoSoundRequest,
+    onProgress: (progress: VideoSoundProgress) => void,
+  ): Promise<EditResponse> {
+    const channel = new Channel<VideoSoundProgress>();
+    channel.onmessage = onProgress;
+    return invoke<EditResponse>("add_video_sound", { request, onProgress: channel });
+  },
   /** The credits owed for the sounds the project of `openingIdentity` plays. */
   projectSoundCredits: (openingIdentity: number) =>
     invoke<ProjectSoundCredits>("project_sound_credits", { openingIdentity }),

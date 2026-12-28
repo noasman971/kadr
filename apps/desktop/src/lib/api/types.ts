@@ -1457,6 +1457,37 @@ export interface SoundAdditionProgress {
   totalBytes: number | null;
 }
 
+/** What a pasted link leads to: a YouTube video (`video_sounds.rs`, decision record 0161). */
+export interface VideoLinkView {
+  /** Names its sound, to stop its addition. */
+  soundId: string;
+  /** What must be downloaded first, once: the programs that read a link; `null` when they are there. */
+  toolDownloadBytes: number | null;
+}
+
+/** What may be done to the programs that read a link: nothing, their download, or yt-dlp's update. */
+export type VideoToolChoice = "asItIs" | "mayDownload" | "update";
+
+/** A video whose sound goes on the timeline, as an MP3 file. */
+export interface AddVideoSoundRequest {
+  /** What was pasted. */
+  link: string;
+  startTicks: number;
+  /** The view's: another project opened meanwhile refuses with `projectChanged`. */
+  openingIdentity: number;
+  tool: VideoToolChoice;
+}
+
+/** How far the addition of a video's sound is, in this order. */
+export type VideoSoundProgress =
+  | { type: "downloadingTool"; receivedBytes: number; totalBytes: number | null }
+  | { type: "readingLink" }
+  /** `needsCredit`: its author lets others use it, and must be credited. */
+  | { type: "found"; title: string; needsCredit: boolean }
+  | { type: "downloading"; receivedBytes: number; totalBytes: number | null }
+  /** `fraction` goes from 0 to 1. */
+  | { type: "converting"; fraction: number };
+
 /** Work about sounds that can be stopped. */
 export type SoundWork =
   | { type: "search" }
@@ -1522,6 +1553,14 @@ export type ErrorCode =
   | "soundSourceBusy"
   | "soundDownloadStopped"
   | "soundRefused"
+  | "videoLinkRefused"
+  | "videoToolMissing"
+  | "videoToolRefused"
+  | "videoToolOutdated"
+  | "videoNotRead"
+  | "videoUnavailable"
+  | "videoIsLive"
+  | "videoTooLong"
   | "claudeFolderUnusable"
   | "claudeSettingsNotSaved"
   | "kadrMcpMissing"
